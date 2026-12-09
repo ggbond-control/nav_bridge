@@ -1,7 +1,7 @@
-/// @file x30_nav_bridge.cpp
+/// @file x30_backend.cpp
 /// @brief 绝影X30导航桥接实现 — UDP模拟手柄轴指令, 接收IMU/里程计/状态数据
 
-#include "nav_bridge/x30/x30_nav_bridge.hpp"
+#include "nav_bridge/x30/x30_backend.hpp"
 
 #include <tf2/LinearMath/Quaternion.h>
 
@@ -11,6 +11,10 @@
 #include <cmath>
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <unordered_map>
+#include <future>
+
+#include "pluginlib/class_list_macros.hpp"
+#include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 
 namespace nav_bridge
 {
@@ -37,6 +41,14 @@ constexpr uint8_t kChargeCommandStart = 0;
 constexpr uint8_t kChargeCommandStop = 1;
 constexpr uint8_t kChargeCommandReset = 2;
 constexpr uint8_t kChargeCommandQuery = 3;
+
+std::string uppercase(std::string name)
+{
+  std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) {
+      return static_cast<char>(std::toupper(c));
+    });
+  return name;
+}
 
 std::string escapeJsonString(const std::string & input)
 {
@@ -85,137 +97,127 @@ const char * bodyHeightStateToStr(int8_t state)
 // 构造 / 析构
 // ============================================================================
 
-X30NavBridge::X30NavBridge(const rclcpp::NodeOptions & options)
-: NavBridgeBase("nav_bridge_node", options)
+void X30Backend::configure(rclcpp::Node & node)
 {
+  node_ = &node;
     // 声明参数
-  this->declare_parameter("motion_host_ip", std::string(MOTION_HOST_IP));
-  this->declare_parameter("motion_host_port", MOTION_HOST_PORT);
-  this->declare_parameter("charge_host_ip", std::string(PERCEPT_HOST_IP));
-  this->declare_parameter("charge_host_port", PERCEPT_CHARGE_PORT);
-  this->declare_parameter("charge_config_port", PERCEPT_HOST_PORT);
-  this->declare_parameter("charge_local_port", PERCEPT_CHARGE_LOCAL_PORT);
-  this->declare_parameter("local_recv_port", 43897);
-  this->declare_parameter("heartbeat_interval_ms", HEARTBEAT_INTERVAL_MS);
-  this->declare_parameter("cmd_vel_rate_hz", CMD_VEL_RATE_HZ);
-  this->declare_parameter("cmd_vel_timeout_ms", 5000);
-  this->declare_parameter("enable_charge_state_query", true);
-  this->declare_parameter("charge_state_query_interval_ms", 1000);
-  this->declare_parameter("charge_state_query_timeout_ms", 1500);
-  this->declare_parameter("charge_command_timeout_ms", 60000);
-  this->declare_parameter("startup_acquire_control", true);
-  this->declare_parameter("stand_target_gait", static_cast<int>(GaitState::MOUNTAIN));
-  this->declare_parameter("imu_frame_id", std::string("imu_link"));
-  this->declare_parameter("odom_frame_id", std::string("odom"));
-  this->declare_parameter("base_frame_id", std::string("base_link"));
-  this->declare_parameter("publish_tf", true);
+  node.declare_parameter("motion_host_ip", std::string(MOTION_HOST_IP));
+  node.declare_parameter("motion_host_port", MOTION_HOST_PORT);
+  node.declare_parameter("charge_host_ip", std::string(PERCEPT_HOST_IP));
+  node.declare_parameter("charge_host_port", PERCEPT_CHARGE_PORT);
+  node.declare_parameter("charge_config_port", PERCEPT_HOST_PORT);
+  node.declare_parameter("charge_local_port", PERCEPT_CHARGE_LOCAL_PORT);
+  node.declare_parameter("local_recv_port", 43897);
+  node.declare_parameter("heartbeat_interval_ms", HEARTBEAT_INTERVAL_MS);
+  node.declare_parameter("cmd_vel_rate_hz", CMD_VEL_RATE_HZ);
+  node.declare_parameter("cmd_vel_timeout_ms", 5000);
+  node.declare_parameter("enable_charge_state_query", true);
+  node.declare_parameter("charge_state_query_interval_ms", 1000);
+  node.declare_parameter("charge_state_query_timeout_ms", 1500);
+  node.declare_parameter("charge_command_timeout_ms", 60000);
+  node.declare_parameter("startup_acquire_control", true);
+  node.declare_parameter("stand_target_gait", static_cast<int>(GaitState::MOUNTAIN));
+  node.declare_parameter<std::string>("imu_frame_id", "imu_link");
+  odom_frame_id_ = node.declare_parameter<std::string>("odom_frame_id", "odom");
+  base_frame_id_ = node.declare_parameter<std::string>("base_frame_id", "base_link");
+  const bool publish_tf = node.declare_parameter("publish_tf", true);
 
     // 读取参数
-  motion_host_ip_ = this->get_parameter("motion_host_ip").as_string();
-  motion_host_port_ = this->get_parameter("motion_host_port").as_int();
-  charge_host_ip_ = this->get_parameter("charge_host_ip").as_string();
-  charge_host_port_ = this->get_parameter("charge_host_port").as_int();
-  charge_config_port_ = this->get_parameter("charge_config_port").as_int();
-  charge_local_port_ = this->get_parameter("charge_local_port").as_int();
-  local_recv_port_ = this->get_parameter("local_recv_port").as_int();
-  heartbeat_interval_ms_ = this->get_parameter("heartbeat_interval_ms").as_int();
-  cmd_vel_rate_hz_ = this->get_parameter("cmd_vel_rate_hz").as_int();
-  cmd_vel_timeout_ms_ = this->get_parameter("cmd_vel_timeout_ms").as_int();
-  enable_charge_state_query_ = this->get_parameter("enable_charge_state_query").as_bool();
-  charge_state_query_interval_ms_ = this->get_parameter("charge_state_query_interval_ms").as_int();
-  charge_state_query_timeout_ms_ = this->get_parameter("charge_state_query_timeout_ms").as_int();
+  motion_host_ip_ = node.get_parameter("motion_host_ip").as_string();
+  motion_host_port_ = node.get_parameter("motion_host_port").as_int();
+  charge_host_ip_ = node.get_parameter("charge_host_ip").as_string();
+  charge_host_port_ = node.get_parameter("charge_host_port").as_int();
+  charge_config_port_ = node.get_parameter("charge_config_port").as_int();
+  charge_local_port_ = node.get_parameter("charge_local_port").as_int();
+  local_recv_port_ = node.get_parameter("local_recv_port").as_int();
+  heartbeat_interval_ms_ = node.get_parameter("heartbeat_interval_ms").as_int();
+  cmd_vel_rate_hz_ = node.get_parameter("cmd_vel_rate_hz").as_int();
+  cmd_vel_timeout_ms_ = node.get_parameter("cmd_vel_timeout_ms").as_int();
+  enable_charge_state_query_ = node.get_parameter("enable_charge_state_query").as_bool();
+  charge_state_query_interval_ms_ = node.get_parameter("charge_state_query_interval_ms").as_int();
+  charge_state_query_timeout_ms_ = node.get_parameter("charge_state_query_timeout_ms").as_int();
   charge_command_timeout_ms_ = std::max(1,
-      static_cast<int>(get_parameter("charge_command_timeout_ms").as_int()));
-  startup_acquire_control_ = this->get_parameter("startup_acquire_control").as_bool();
-  stand_target_gait_ = this->get_parameter("stand_target_gait").as_int();
-  imu_frame_id_ = this->get_parameter("imu_frame_id").as_string();
-  odom_frame_id_ = this->get_parameter("odom_frame_id").as_string();
-  base_frame_id_ = this->get_parameter("base_frame_id").as_string();
-  publish_tf_ = this->get_parameter("publish_tf").as_bool();
+      static_cast<int>(node.get_parameter("charge_command_timeout_ms").as_int()));
+  startup_acquire_control_ = node.get_parameter("startup_acquire_control").as_bool();
+  stand_target_gait_ = node.get_parameter("stand_target_gait").as_int();
+  if (cmd_vel_rate_hz_ < 1 || cmd_vel_rate_hz_ > 1000) {
+    throw std::invalid_argument("cmd_vel_rate_hz must be in [1, 1000]");
+  }
 
+  body_height_state_pub_ = node.create_publisher<std_msgs::msg::Int32>(
+    "/robot_body_height_state", 10);
+  charge_state_pub_ = node.create_publisher<std_msgs::msg::Int32>("/charge_manager_state", 10);
+  battery_text_pub_ =
+    node.create_publisher<rviz_2d_overlay_msgs::msg::OverlayText>("/battery_text", 10);
+  if (publish_tf) {
+    tf_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(node);
+  }
 }
 
-X30NavBridge::~X30NavBridge()
+BackendCapabilities X30Backend::capabilities() const
+{
+  BackendCapabilities caps;
+  caps.gait = true;
+  caps.body_height = true;
+  caps.charge = true;
+  caps.imu = true;
+  caps.odometry = true;
+  caps.event_driven_state = true;
+  caps.reliable_imu = true;
+  return caps;
+}
+
+std::optional<std::chrono::milliseconds> X30Backend::pollPeriod() const
+{
+  return std::chrono::milliseconds(1000 / cmd_vel_rate_hz_);
+}
+
+X30Backend::~X30Backend()
 {
   shutdown();
 }
 
-BackendResult X30NavBridge::connect()
-{
-  return initialize() ? BackendResult{true, "X30 backend initialized."} :
-         BackendResult{false, "Failed to initialize X30 backend."};
-}
-
-BackendResult X30NavBridge::disconnect()
+BackendResult X30Backend::disconnect()
 {
   shutdown();
   return {true, "X30 backend disconnected."};
 }
 
-BackendResult X30NavBridge::takeControl()
+BackendResult X30Backend::takeControl()
 {
   acquireControl();
   return {true, "X30 control ownership latched."};
 }
 
-BackendResult X30NavBridge::releaseControl()
+BackendResult X30Backend::move(double vx, double vy, double vyaw)
 {
-  return releaseControlOwnership() ?
-         BackendResult{true, "X30 control ownership released."} :
-         BackendResult{false, "Failed to release X30 control ownership."};
+  target_vx_ = vx;
+  target_vy_ = vy;
+  target_vyaw_ = vyaw;
+  last_active_time_.store(std::chrono::steady_clock::now());
+  return takeControl();
 }
 
-BackendResult X30NavBridge::move(double vx, double vy, double vyaw)
-{
-  sendVelocityCommand(vx, vy, vyaw);
-  return {true, "X30 velocity command accepted."};
-}
-
-BackendResult X30NavBridge::stand()
-{
-  if (!action_executor_) {return {false, "X30 action executor is not initialized."};}
-  const auto result = action_executor_->stand(stand_target_gait_);
-  return {result.success, result.message};
-}
-
-BackendResult X30NavBridge::lie()
-{
-  if (!action_executor_) {return {false, "X30 action executor is not initialized."};}
-  const auto result = action_executor_->lieDown();
-  return {result.success, result.message};
-}
-
-BackendResult X30NavBridge::softEstop(bool enabled)
-{
-  if (!enabled) {return {false, "X30 protocol only exposes soft-estop activation."};}
-  auto cmd = makeSimpleCommand(CMD_SOFT_ESTOP, 0);
-  return motion_udp_.send(&cmd, sizeof(cmd)) ?
-         BackendResult{true, "X30 soft-estop command sent."} :
-         BackendResult{false, "Failed to send X30 soft-estop command."};
-}
-
-BackendState X30NavBridge::state() const
+BackendState X30Backend::state() const
 {
   const auto snapshot = state_store_.snapshot();
   BackendState result;
   result.connected = snapshot.connected;
-  result.control_owned = control_latched_;
-  result.motion_state = static_cast<BackendMotionState>(robot_state_.load());
+  {
+    std::lock_guard<std::mutex> lock(control_mutex_);
+    result.control_owned = control_latched_;
+  }
+  result.basic_state_code = snapshot.basic_state;
   result.mode = snapshot.gait_state;
+  result.battery_percent = battery_level_.load();
   return result;
 }
 
-void X30NavBridge::setStateCallback(StateCallback callback)
+BackendResult X30Backend::connect()
 {
-  backend_state_callback_ = std::move(callback);
-}
-
-// ============================================================================
-// 生命周期
-// ============================================================================
-
-bool X30NavBridge::initialize()
-{
+  if (running_) {
+    return {true, "X30 backend already initialized."};
+  }
   RCLCPP_DEBUG(this->get_logger(), "=== 绝影X30 Nav Bridge 初始化 ===");
   RCLCPP_DEBUG(this->get_logger(), "运动主机: %s:%d", motion_host_ip_.c_str(), motion_host_port_);
   RCLCPP_DEBUG(this->get_logger(), "本地接收端口: %d", local_recv_port_);
@@ -238,54 +240,14 @@ bool X30NavBridge::initialize()
                 sizeof(CommandHead), sizeof(RcsData), sizeof(MotionStateData),
                 sizeof(ControllerSensorData), sizeof(BatterySensorData));
 
-    // 1. 打开UDP — 连接运动主机, 同时绑定本地端口用于接收
   if (!motion_udp_.open(motion_host_ip_, motion_host_port_, local_recv_port_)) {
-    RCLCPP_ERROR(this->get_logger(), "无法打开UDP socket (运动主机)");
-    return false;
+    throw std::runtime_error("无法打开UDP socket (运动主机)");
   }
   if (!percept_udp_.open(charge_host_ip_, charge_host_port_, charge_local_port_)) {
-    RCLCPP_ERROR(this->get_logger(), "无法打开UDP socket (感知主机自主充电)");
-    return false;
+    motion_udp_.close();
+    throw std::runtime_error("无法打开UDP socket (感知主机自主充电)");
   }
   RCLCPP_INFO(this->get_logger(), "UDP socket 已打开");
-
-    // 2. 创建ROS2话题
-  cmd_vel_sub_ = this->create_subscription<geometry_msgs::msg::Twist>(
-        "/cmd_vel", 10,
-    [this](const geometry_msgs::msg::Twist::SharedPtr msg) {this->cmdVelCallback(msg);});
-
-  imu_pub_ = this->create_publisher<sensor_msgs::msg::Imu>("/imu/data", 10);
-  odom_pub_ = this->create_publisher<nav_msgs::msg::Odometry>("/leg_odom", 10);
-  robot_state_pub_ = this->create_publisher<std_msgs::msg::Int32>("/robot_basic_state", 10);
-  gait_state_pub_ = this->create_publisher<std_msgs::msg::Int32>("/robot_gait_state", 10);
-  body_height_state_pub_ = this->create_publisher<std_msgs::msg::Int32>("/robot_body_height_state",
-      10);
-  charge_state_pub_ = this->create_publisher<std_msgs::msg::Int32>("/charge_manager_state", 10);
-  battery_level_pub_ = this->create_publisher<std_msgs::msg::UInt8>("/battery/level", 10);
-  battery_text_pub_ =
-    this->create_publisher<rviz_2d_overlay_msgs::msg::OverlayText>("/battery_text", 10);
-
-  if (publish_tf_) {
-    tf_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
-  }
-
-  using namespace std::placeholders;
-  stand_srv_ = this->create_service<std_srvs::srv::Trigger>(
-        "~/stand", std::bind(&X30NavBridge::handleStandRequest, this, _1, _2));
-  ready_srv_ = this->create_service<std_srvs::srv::Trigger>(
-        "~/ready", std::bind(&X30NavBridge::handleReadyRequest, this, _1, _2));
-  lie_srv_ = this->create_service<std_srvs::srv::Trigger>(
-        "~/lie", std::bind(&X30NavBridge::handleLieRequest, this, _1, _2));
-  soft_estop_srv_ = this->create_service<std_srvs::srv::Trigger>(
-        "~/soft_estop", std::bind(&X30NavBridge::handleSoftEstopRequest, this, _1, _2));
-  release_control_srv_ = this->create_service<std_srvs::srv::Trigger>(
-        "~/release_control", std::bind(&X30NavBridge::handleReleaseControlRequest, this, _1, _2));
-  set_gait_srv_ = this->create_service<rcl_interfaces::srv::SetParameters>(
-        "~/set_gait", std::bind(&X30NavBridge::handleSetGaitRequest, this, _1, _2));
-  set_body_height_srv_ = this->create_service<rcl_interfaces::srv::SetParameters>(
-        "~/set_body_height", std::bind(&X30NavBridge::handleSetBodyHeightRequest, this, _1, _2));
-  charge_command_srv_ = this->create_service<rcl_interfaces::srv::SetParameters>(
-        "~/charge_command", std::bind(&X30NavBridge::enqueueChargeCommand, this, _1, _2));
 
   action_executor_ = std::make_unique<ActionExecutor>(
         this->get_logger(), state_store_,
@@ -299,31 +261,28 @@ bool X30NavBridge::initialize()
     RCLCPP_DEBUG(this->get_logger(), "启动时不自动接管控制权，等待上层显式接管");
   }
 
-    // 3. 启动统一控制定时器 (速度发送 + 心跳 + 超时检测)
   running_ = true;
-  int cmd_period_ms = 1000 / cmd_vel_rate_hz_;
-  cmd_vel_timer_ = this->create_wall_timer(std::chrono::milliseconds(cmd_period_ms),
-      [this]() {this->sendCmdVelTick();});
-
-    // 4. 启动接收线程
-  recv_thread_ = std::thread(&X30NavBridge::receiveLoop, this);
-  charge_worker_thread_ = std::thread(&X30NavBridge::chargeWorkerLoop, this);
-  charge_recv_thread_ = std::thread(&X30NavBridge::chargeReceiveLoop, this);
+  recv_thread_ = std::thread(&X30Backend::receiveLoop, this);
+  charge_worker_thread_ = std::thread(&X30Backend::chargeWorkerLoop, this);
+  charge_recv_thread_ = std::thread(&X30Backend::chargeReceiveLoop, this);
   if (enable_charge_state_query_) {
-    charge_query_thread_ = std::thread(&X30NavBridge::chargeQueryLoop, this);
+    charge_query_thread_ = std::thread(&X30Backend::chargeQueryLoop, this);
   }
 
   RCLCPP_INFO(this->get_logger(), "=== Nav Bridge 初始化完成, 等待机器狗连接... ===");
-  return true;
+  return {true, "X30 backend initialized."};
 }
 
-void X30NavBridge::shutdown()
+void X30Backend::shutdown()
 {
   if (!running_.load()) {return;}  // 防止重复关闭
 
   RCLCPP_DEBUG(this->get_logger(), "Nav Bridge 关闭中...");
 
-  running_ = false;
+  {
+    std::scoped_lock lock(charge_state_mutex_, charge_queue_mutex_);
+    running_ = false;
+  }
   charge_state_cv_.notify_all();
   charge_queue_cv_.notify_all();
   if (charge_worker_thread_.joinable()) {charge_worker_thread_.join();}
@@ -357,7 +316,7 @@ void X30NavBridge::shutdown()
 // 下行: 速度指令
 // ============================================================================
 
-void X30NavBridge::sendVelocityCommand(double vx, double vy, double vyaw)
+void X30Backend::sendVelocityCommand(double vx, double vy, double vyaw)
 {
     // 根据当前步态获取速度上限
   auto limits = getGaitSpeedLimit(state_store_.gaitState());
@@ -382,7 +341,7 @@ void X30NavBridge::sendVelocityCommand(double vx, double vy, double vyaw)
   motion_udp_.send(&cmd_yaw, sizeof(cmd_yaw));
 }
 
-void X30NavBridge::sendGaitCommand(uint32_t gait_cmd_code)
+void X30Backend::sendGaitCommand(uint32_t gait_cmd_code)
 {
   auto cmd = makeSimpleCommand(gait_cmd_code, 0);
   motion_udp_.send(&cmd, sizeof(cmd));
@@ -393,7 +352,7 @@ void X30NavBridge::sendGaitCommand(uint32_t gait_cmd_code)
 // 定频发送轴指令
 // ============================================================================
 
-void X30NavBridge::applyControlActions(const ControlPulse & actions)
+void X30Backend::applyControlActions(const ControlPulse & actions)
 {
   if (actions.send_heartbeat) {
     auto hb = makeSimpleCommand(CMD_HEARTBEAT, 0);
@@ -411,13 +370,13 @@ void X30NavBridge::applyControlActions(const ControlPulse & actions)
   }
 }
 
-void X30NavBridge::acquireControl()
+void X30Backend::acquireControl()
 {
   std::lock_guard<std::mutex> lock(control_mutex_);
   control_latched_ = true;
 }
 
-bool X30NavBridge::releaseControlOwnership()
+bool X30Backend::releaseControlOwnership()
 {
   std::lock_guard<std::mutex> lock(control_mutex_);
   bool had_control = control_latched_ || control_session_started_;
@@ -428,7 +387,7 @@ bool X30NavBridge::releaseControlOwnership()
   return had_control;
 }
 
-void X30NavBridge::warmupControl(int warmup_ms, int pulse_ms)
+void X30Backend::warmupControl(int warmup_ms, int pulse_ms)
 {
   acquireControl();
   auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(warmup_ms);
@@ -447,20 +406,20 @@ void X30NavBridge::warmupControl(int warmup_ms, int pulse_ms)
   }
 }
 
-bool X30NavBridge::isControlInputFresh(std::chrono::steady_clock::time_point now) const
+bool X30Backend::isControlInputFresh(std::chrono::steady_clock::time_point now) const
 {
   auto last_input = last_active_time_.load();
   return last_input != std::chrono::steady_clock::time_point::min() &&
          now - last_input < std::chrono::milliseconds(cmd_vel_timeout_ms_);
 }
 
-ActionResult X30NavBridge::executeActionWithCmdVelSuppressed(
+ActionResult X30Backend::executeActionWithCmdVelSuppressed(
   const char *action_name, const std::function<ActionResult()> & action)
 {
   enterCmdVelSuppression(action_name);
   struct ScopeExit
   {
-    X30NavBridge *self;
+    X30Backend *self;
     const char *name;
     ~ScopeExit() {self->exitCmdVelSuppression(name);}
   } scope_exit{this, action_name};
@@ -468,7 +427,7 @@ ActionResult X30NavBridge::executeActionWithCmdVelSuppressed(
   return action();
 }
 
-void X30NavBridge::enterCmdVelSuppression(const char *action_name)
+void X30Backend::enterCmdVelSuppression(const char *action_name)
 {
   int previous_depth = cmd_vel_suppression_depth_.fetch_add(1);
   if (previous_depth == 0) {
@@ -476,7 +435,7 @@ void X30NavBridge::enterCmdVelSuppression(const char *action_name)
   }
 }
 
-void X30NavBridge::exitCmdVelSuppression(const char *action_name)
+void X30Backend::exitCmdVelSuppression(const char *action_name)
 {
   int previous_depth = cmd_vel_suppression_depth_.fetch_sub(1);
   if (previous_depth <= 0) {
@@ -490,12 +449,12 @@ void X30NavBridge::exitCmdVelSuppression(const char *action_name)
   }
 }
 
-bool X30NavBridge::isCmdVelSuppressed() const
+bool X30Backend::isCmdVelSuppressed() const
 {
   return cmd_vel_suppression_depth_.load() > 0;
 }
 
-bool X30NavBridge::isSupportedNavigationGait(uint8_t gait) const
+bool X30Backend::isSupportedNavigationGait(uint8_t gait) const
 {
   switch (static_cast<GaitState>(gait)) {
     case GaitState::WALK:
@@ -515,13 +474,13 @@ bool X30NavBridge::isSupportedNavigationGait(uint8_t gait) const
   }
 }
 
-bool X30NavBridge::isCrawlCompatibleGait(uint8_t gait) const
+bool X30Backend::isCrawlCompatibleGait(uint8_t gait) const
 {
   return gait == static_cast<uint8_t>(GaitState::WALK) ||
          gait == static_cast<uint8_t>(GaitState::SLOPE);
 }
 
-bool X30NavBridge::isBodyHeightSwitchAllowedGait(uint8_t gait) const
+bool X30Backend::isBodyHeightSwitchAllowedGait(uint8_t gait) const
 {
   return gait != static_cast<uint8_t>(GaitState::L_WALK) &&
          gait != static_cast<uint8_t>(GaitState::MOUNTAIN) &&
@@ -529,7 +488,7 @@ bool X30NavBridge::isBodyHeightSwitchAllowedGait(uint8_t gait) const
          gait != static_cast<uint8_t>(GaitState::L_STAIR);
 }
 
-bool X30NavBridge::isCmdVelCompatibleState(uint8_t basic_state, uint8_t gait_state) const
+bool X30Backend::isCmdVelCompatibleState(uint8_t basic_state, uint8_t gait_state) const
 {
     // 按手册 1.2.3.2: 踏步状态(STEPPING)下可发轴指令控制速度, 适用于所有步态.
     // RL 类步态(L_WALK/MOUNTAIN/SILENT/L_STAIR)切换后进入 RL_MODE, 同样允许速度转发.
@@ -547,7 +506,7 @@ bool X30NavBridge::isCmdVelCompatibleState(uint8_t basic_state, uint8_t gait_sta
   return basic_state == static_cast<uint8_t>(BasicState::RL_MODE) && is_rl_gait(gait_state);
 }
 
-bool X30NavBridge::isCmdVelForwardingAllowed() const
+bool X30Backend::isCmdVelForwardingAllowed() const
 {
   if (isCmdVelSuppressed()) {
     return false;
@@ -557,7 +516,7 @@ bool X30NavBridge::isCmdVelForwardingAllowed() const
   return isCmdVelCompatibleState(snapshot.basic_state, snapshot.gait_state);
 }
 
-bool X30NavBridge::waitForCmdVelCompatibleState(int timeout_ms) const
+bool X30Backend::waitForCmdVelCompatibleState(int timeout_ms) const
 {
   return state_store_.waitForState(
     [this](uint8_t basic_state, uint8_t gait_state) {
@@ -566,7 +525,7 @@ bool X30NavBridge::waitForCmdVelCompatibleState(int timeout_ms) const
         timeout_ms);
 }
 
-ActionResult X30NavBridge::setNavigationGait(uint8_t gait)
+ActionResult X30Backend::setNavigationGait(uint8_t gait)
 {
   if (!isSupportedNavigationGait(gait)) {
     return {false, "Unsupported navigation gait."};
@@ -793,7 +752,7 @@ ActionResult X30NavBridge::setNavigationGait(uint8_t gait)
   return {true, std::string("Navigation gait switched to ") + gait_name + "."};
 }
 
-ActionResult X30NavBridge::setX30BodyHeight(int32_t requested_height_value)
+ActionResult X30Backend::setX30BodyHeight(int32_t requested_height_value)
 {
   BodyHeightState target_state;
   const char *target_name = "UNKNOWN";
@@ -853,19 +812,19 @@ ActionResult X30NavBridge::setX30BodyHeight(int32_t requested_height_value)
   return {true, std::string("Body height switched to ") + target_name + "."};
 }
 
-bool X30NavBridge::sendChargeCommand(uint32_t code, int32_t value)
+bool X30Backend::sendChargeCommand(uint32_t code, int32_t value)
 {
   auto cmd = makeSimpleCommand(code, value);
   return percept_udp_.send(&cmd, sizeof(cmd));
 }
 
-bool X30NavBridge::sendChargeVelocitySource(int32_t source)
+bool X30Backend::sendChargeVelocitySource(int32_t source)
 {
   auto cmd = makeSimpleCommand(CMD_VEL_SOURCE, source);
   return percept_udp_.sendTo(&cmd, sizeof(cmd), charge_host_ip_, charge_config_port_);
 }
 
-bool X30NavBridge::waitForChargeResponseFor(
+bool X30Backend::waitForChargeResponseFor(
   uint64_t previous_seq,
   std::chrono::milliseconds timeout, uint16_t & out_state)
 {
@@ -880,7 +839,7 @@ bool X30NavBridge::waitForChargeResponseFor(
   return true;
 }
 
-bool X30NavBridge::ensureManualMode(
+bool X30Backend::ensureManualMode(
   const char *reason,
   std::chrono::steady_clock::time_point deadline)
 {
@@ -918,12 +877,12 @@ bool X30NavBridge::ensureManualMode(
   return true;
 }
 
-bool X30NavBridge::switchToManualModeAfterCharge(std::chrono::steady_clock::time_point deadline)
+bool X30Backend::switchToManualModeAfterCharge(std::chrono::steady_clock::time_point deadline)
 {
   return ensureManualMode("充电停止", deadline);
 }
 
-bool X30NavBridge::isFailureChargeState(uint16_t state) const
+bool X30Backend::isFailureChargeState(uint16_t state) const
 {
   switch (state) {
     case CHARGE_STATE_PILE_ERROR:
@@ -941,7 +900,7 @@ bool X30NavBridge::isFailureChargeState(uint16_t state) const
   }
 }
 
-bool X30NavBridge::isExpectedChargeStateForCommand(uint8_t command, uint16_t state) const
+bool X30Backend::isExpectedChargeStateForCommand(uint8_t command, uint16_t state) const
 {
   switch (command) {
     case kChargeCommandStart:
@@ -960,7 +919,7 @@ bool X30NavBridge::isExpectedChargeStateForCommand(uint8_t command, uint16_t sta
   }
 }
 
-void X30NavBridge::chargeReceiveLoop()
+void X30Backend::chargeReceiveLoop()
 {
   while (running_) {
     CommandHead response{};
@@ -996,15 +955,17 @@ void X30NavBridge::chargeReceiveLoop()
   }
 }
 
-void X30NavBridge::chargeQueryLoop()
+void X30Backend::chargeQueryLoop()
 {
   const auto interval = std::chrono::milliseconds(std::max(100, charge_state_query_interval_ms_));
   const auto timeout = std::chrono::milliseconds(std::max(100, charge_state_query_timeout_ms_));
 
   while (running_) {
-    std::this_thread::sleep_for(interval);
-    if (!running_) {
-      break;
+    {
+      std::unique_lock<std::mutex> lock(charge_state_mutex_);
+      if (charge_state_cv_.wait_for(lock, interval, [this] {return !running_;})) {
+        break;
+      }
     }
 
     std::unique_lock<std::mutex> service_lock(charge_service_mutex_, std::try_to_lock);
@@ -1030,7 +991,7 @@ void X30NavBridge::chargeQueryLoop()
   }
 }
 
-X30NavBridge::ControlPulse X30NavBridge::evaluateControlPulse(
+X30Backend::ControlPulse X30Backend::evaluateControlPulse(
   std::chrono::steady_clock::time_point now, bool force_heartbeat)
 {
   std::lock_guard<std::mutex> lock(control_mutex_);
@@ -1063,7 +1024,7 @@ X30NavBridge::ControlPulse X30NavBridge::evaluateControlPulse(
   return actions;
 }
 
-void X30NavBridge::sendCmdVelTick()
+void X30Backend::poll()
 {
   auto now = std::chrono::steady_clock::now();
   auto last_recv = state_store_.lastReceiveTime();
@@ -1071,7 +1032,6 @@ void X30NavBridge::sendCmdVelTick()
     auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_recv).count();
     if (elapsed > 2000) {
       state_store_.markDisconnected();
-      robot_state_.store(RobotState::DISCONNECTED);
       RCLCPP_WARN(this->get_logger(), "⚠️ 机器狗连接丢失! (%.1f秒无数据)", elapsed / 1000.0);
     }
   }
@@ -1099,9 +1059,9 @@ void X30NavBridge::sendCmdVelTick()
   double vy = 0.0;
   double vyaw = 0.0;
   if (isControlInputFresh(now)) {
-    vx = target_vx_.load();
-    vy = target_vy_.load();
-    vyaw = target_vyaw_.load();
+    vx = target_vx_;
+    vy = target_vy_;
+    vyaw = target_vyaw_;
   }
   sendVelocityCommand(vx, vy, vyaw);
 }
@@ -1110,7 +1070,7 @@ void X30NavBridge::sendCmdVelTick()
 // 上行: 接收线程
 // ============================================================================
 
-void X30NavBridge::receiveLoop()
+void X30Backend::receiveLoop()
 {
   RCLCPP_DEBUG(this->get_logger(), "接收线程启动");
 
@@ -1224,16 +1184,11 @@ void X30NavBridge::receiveLoop()
                 total_recv_count, unknown_code_count);
 }
 
-void X30NavBridge::processIncomingData()
-{
-    // 接收逻辑在独立线程中运行, 此方法保留接口兼容
-}
-
 // ============================================================================
 // 数据处理: RcsData (运行状态, 0x1008)
 // ============================================================================
 
-void X30NavBridge::handleRcsData(const RcsData & data)
+void X30Backend::handleRcsData(const RcsData & data)
 {
   const bool is_nav_mode = data.rcs_state_list.is_nav_mode != 0;
   is_nav_mode_.store(is_nav_mode);
@@ -1331,9 +1286,9 @@ static const char * gaitStateToStr(uint8_t state)
   }
 }
 
-void X30NavBridge::handleMotionState(const MotionStateData & data)
+void X30Backend::handleMotionState(const MotionStateData & data)
 {
-  rclcpp::Time now = this->now();
+  rclcpp::Time now = node_->now();
 
   MotionStateTransition transition = state_store_.updateMotionState(data.basic_state,
       data.gait_state);
@@ -1350,82 +1305,35 @@ void X30NavBridge::handleMotionState(const MotionStateData & data)
                     gaitStateToStr(data.gait_state));
   }
 
-    // 发布基本状态
-  auto state_msg = std_msgs::msg::Int32();
-  state_msg.data = data.basic_state;
-  robot_state_pub_->publish(state_msg);
-
-    // 发布步态状态
-  auto gait_msg = std_msgs::msg::Int32();
-  gait_msg.data = data.gait_state;
-  gait_state_pub_->publish(gait_msg);
-
-    // 更新robot_state_枚举
-  switch (static_cast<BasicState>(data.basic_state)) {
-    case BasicState::LYING_DOWN:
-      robot_state_.store(RobotState::LYING_DOWN);
-      break;
-    case BasicState::STANDING_UP:
-      robot_state_.store(RobotState::STANDING_UP);
-      break;
-    case BasicState::INITIAL_STAND:
-      robot_state_.store(RobotState::INITIAL_STAND);
-      break;
-    case BasicState::FORCE_STAND:
-      robot_state_.store(RobotState::FORCE_STAND);
-      break;
-    case BasicState::STEPPING:
-      robot_state_.store(RobotState::STEPPING);
-      break;
-    case BasicState::GOING_DOWN:
-      robot_state_.store(RobotState::GOING_DOWN);
-      break;
-    case BasicState::SOFT_ESTOP:
-      robot_state_.store(RobotState::SOFT_ESTOP);
-      break;
-    case BasicState::RL_MODE:
-      robot_state_.store(RobotState::RL_MODE);
-      break;
-    default:
-      break;
+  if (state_callback_) {
+    state_callback_(state());
   }
 
-    // 发布 Odometry
-  auto odom_msg = nav_msgs::msg::Odometry();
-  odom_msg.header.stamp = now;
-  odom_msg.header.frame_id = odom_frame_id_;
-  odom_msg.child_frame_id = base_frame_id_;
-
-    // 位置 (只有 x, y, yaw — 2D 里程计)
-  odom_msg.pose.pose.position.x = data.leg_odom_pos[0];
-  odom_msg.pose.pose.position.y = data.leg_odom_pos[1];
-  odom_msg.pose.pose.position.z = 0.0;
-
-    // yaw → quaternion
+  BackendOdometry odom;
+  odom.timestamp_ns = now.nanoseconds();
+  odom.px = data.leg_odom_pos[0];
+  odom.py = data.leg_odom_pos[1];
   tf2::Quaternion q;
   q.setRPY(0.0, 0.0, data.leg_odom_pos[2]);
-  odom_msg.pose.pose.orientation.x = q.x();
-  odom_msg.pose.pose.orientation.y = q.y();
-  odom_msg.pose.pose.orientation.z = q.z();
-  odom_msg.pose.pose.orientation.w = q.w();
+  odom.qx = q.x();
+  odom.qy = q.y();
+  odom.qz = q.z();
+  odom.qw = q.w();
+  odom.vx = data.leg_odom_vel[0];
+  odom.vy = data.leg_odom_vel[1];
+  odom.wz = data.leg_odom_vel[2];
+  if (odom_callback_) {
+    odom_callback_(odom);
+  }
 
-    // 速度 (body frame)
-  odom_msg.twist.twist.linear.x = data.leg_odom_vel[0];
-  odom_msg.twist.twist.linear.y = data.leg_odom_vel[1];
-  odom_msg.twist.twist.angular.z = data.leg_odom_vel[2];
-
-  odom_pub_->publish(odom_msg);
-
-    // 发布 TF: odom → base_link
-  if (publish_tf_ && tf_broadcaster_) {
+  if (tf_broadcaster_) {
     geometry_msgs::msg::TransformStamped tf;
     tf.header.stamp = now;
     tf.header.frame_id = odom_frame_id_;
     tf.child_frame_id = base_frame_id_;
-    tf.transform.translation.x = data.leg_odom_pos[0];
-    tf.transform.translation.y = data.leg_odom_pos[1];
-    tf.transform.translation.z = 0.0;
-    tf.transform.rotation = odom_msg.pose.pose.orientation;
+    tf.transform.translation.x = odom.px;
+    tf.transform.translation.y = odom.py;
+    tf.transform.rotation = tf2::toMsg(q);
     tf_broadcaster_->sendTransform(tf);
   }
 
@@ -1439,7 +1347,7 @@ void X30NavBridge::handleMotionState(const MotionStateData & data)
                           data.leg_odom_vel[1], data.leg_odom_vel[2], data.robot_distance / 100.0);
 }
 
-void X30NavBridge::handleBodyHeightState(int32_t body_height_state)
+void X30Backend::handleBodyHeightState(int32_t body_height_state)
 {
   const int8_t height_state = static_cast<int8_t>(body_height_state);
   MotionStateTransition transition = state_store_.updateBodyHeightState(height_state);
@@ -1459,36 +1367,26 @@ void X30NavBridge::handleBodyHeightState(int32_t body_height_state)
 // 数据处理: ControllerSensorData (传感器, 0x100A)
 // ============================================================================
 
-void X30NavBridge::handleControllerSensor(const ControllerSensorData & data)
+void X30Backend::handleControllerSensor(const ControllerSensorData & data)
 {
-  rclcpp::Time now = this->now();
-
   const auto & imu = data.imu_data;
-
-  auto imu_msg = sensor_msgs::msg::Imu();
-  imu_msg.header.stamp = now;
-  imu_msg.header.frame_id = imu_frame_id_;
-
-    // 欧拉角 → quaternion (规格书: roll/pitch/yaw 单位是度)
-  constexpr double DEG2RAD = M_PI / 180.0;
-  tf2::Quaternion q;
-  q.setRPY(imu.roll * DEG2RAD, imu.pitch * DEG2RAD, imu.yaw * DEG2RAD);
-  imu_msg.orientation.x = q.x();
-  imu_msg.orientation.y = q.y();
-  imu_msg.orientation.z = q.z();
-  imu_msg.orientation.w = q.w();
-
-    // 角速度 (rad/s — 规格书原始单位就是 rad/s)
-  imu_msg.angular_velocity.x = imu.omega_x;
-  imu_msg.angular_velocity.y = imu.omega_y;
-  imu_msg.angular_velocity.z = imu.omega_z;
-
-    // 线加速度 (m/s² — 规格书原始单位就是 m/s²)
-  imu_msg.linear_acceleration.x = imu.acc_x;
-  imu_msg.linear_acceleration.y = imu.acc_y;
-  imu_msg.linear_acceleration.z = imu.acc_z;
-
-  imu_pub_->publish(imu_msg);
+  if (imu_callback_) {
+    constexpr double deg_to_rad = M_PI / 180.0;
+    tf2::Quaternion q;
+    q.setRPY(imu.roll * deg_to_rad, imu.pitch * deg_to_rad, imu.yaw * deg_to_rad);
+    BackendImu sample;
+    sample.qx = q.x();
+    sample.qy = q.y();
+    sample.qz = q.z();
+    sample.qw = q.w();
+    sample.gx = imu.omega_x;
+    sample.gy = imu.omega_y;
+    sample.gz = imu.omega_z;
+    sample.ax = imu.acc_x;
+    sample.ay = imu.acc_y;
+    sample.az = imu.acc_z;
+    imu_callback_(sample);
+  }
 
     // 周期性 IMU 诊断 (每 10 秒)
   RCLCPP_DEBUG_THROTTLE(
@@ -1501,11 +1399,12 @@ void X30NavBridge::handleControllerSensor(const ControllerSensorData & data)
 // 数据处理: BatterySensorData (电池, 0x21050F0A)
 // ============================================================================
 
-void X30NavBridge::handleBattery(const BatterySensorData & data)
+void X30Backend::handleBattery(const BatterySensorData & data)
 {
-  auto msg = std_msgs::msg::UInt8();
-  msg.data = data.battery_level;
-  battery_level_pub_->publish(msg);
+  battery_level_ = data.battery_level;
+  if (battery_callback_) {
+    battery_callback_(data.battery_level);
+  }
 
   auto battery_text_msg = rviz_2d_overlay_msgs::msg::OverlayText();
   battery_text_msg.action = 0;
@@ -1537,84 +1436,72 @@ void X30NavBridge::handleBattery(const BatterySensorData & data)
 // 服务: 动作控制 (阻塞等待状态反馈)
 // ============================================================================
 
-void X30NavBridge::handleStandRequest(
-  const std::shared_ptr<std_srvs::srv::Trigger::Request>/*req*/,
-  std::shared_ptr<std_srvs::srv::Trigger::Response> res)
+BackendResult X30Backend::stand()
 {
-  auto result = executeActionWithCmdVelSuppressed("stand", [this]() {
+  const auto result = executeActionWithCmdVelSuppressed("stand", [this] {
         auto action_result = action_executor_->stand(stand_target_gait_);
         if (action_result.success && !ensureManualMode("stand")) {
           action_result.success = false;
           action_result.message = "Stand succeeded, but robot did not confirm manual mode.";
         }
         return action_result;
-                              });
-  res->success = result.success;
-  res->message = result.message;
+    });
   if (result.success) {
-    RCLCPP_INFO(this->get_logger(), "Stand 完成: %s", result.message.c_str());
+    RCLCPP_INFO(get_logger(), "Stand 完成: %s", result.message.c_str());
   }
+  return {result.success, result.message};
 }
 
-void X30NavBridge::handleReadyRequest(
-  const std::shared_ptr<std_srvs::srv::Trigger::Request> req,
-  std::shared_ptr<std_srvs::srv::Trigger::Response> res)
+BackendResult X30Backend::lie()
 {
-  handleStandRequest(req, res);
-}
-
-void X30NavBridge::handleLieRequest(
-  const std::shared_ptr<std_srvs::srv::Trigger::Request>/*req*/,
-  std::shared_ptr<std_srvs::srv::Trigger::Response> res)
-{
-  auto result = executeActionWithCmdVelSuppressed("lie", [this]() {
+  const auto result = executeActionWithCmdVelSuppressed("lie", [this] {
         return action_executor_->lieDown();
     });
-  res->success = result.success;
-  res->message = result.message;
   if (result.success) {
-    RCLCPP_INFO(this->get_logger(), "Lie 完成: 机器人已趴下");
+    RCLCPP_INFO(get_logger(), "Lie 完成: 机器人已趴下");
   }
+  return {result.success, result.message};
 }
 
-void X30NavBridge::handleSoftEstopRequest(
-  const std::shared_ptr<std_srvs::srv::Trigger::Request>/*req*/,
-  std::shared_ptr<std_srvs::srv::Trigger::Response> res)
+BackendResult X30Backend::softEstop(bool enabled)
 {
-  auto result = executeActionWithCmdVelSuppressed("soft_estop", [this]() {
+  if (!enabled) {return {false, "X30 protocol only exposes soft-estop activation."};}
+  const auto result = executeActionWithCmdVelSuppressed("soft_estop", [this] {
         warmupControl(kControlWarmupMs, kControlWarmupPulseMs);
         sendGaitCommand(CMD_SOFT_ESTOP);
-        RCLCPP_WARN(this->get_logger(), "软急停指令已发送: 0x%08X", CMD_SOFT_ESTOP);
+        RCLCPP_WARN(get_logger(), "软急停指令已发送: 0x%08X", CMD_SOFT_ESTOP);
         return ActionResult{true, "Soft estop command sent."};
     });
-  res->success = result.success;
-  res->message = result.message;
+  return {result.success, result.message};
 }
 
-void X30NavBridge::handleReleaseControlRequest(
-  const std::shared_ptr<std_srvs::srv::Trigger::Request>/*req*/,
-  std::shared_ptr<std_srvs::srv::Trigger::Response> res)
+BackendResult X30Backend::releaseControl()
 {
-  RCLCPP_DEBUG(this->get_logger(), "🛑 收到 release_control 请求，准备释放控制权");
-  bool released = releaseControlOwnership();
+  const bool released = releaseControlOwnership();
   sendVelocityCommand(0.0, 0.0, 0.0);
   if (released) {
-    RCLCPP_INFO(this->get_logger(), "🛑 控制权已释放，心跳已停止");
-    res->success = true;
-    res->message = "Control released and heartbeat stopped.";
-  } else {
-    RCLCPP_DEBUG(this->get_logger(), "🛑 当前本就未持有可释放的控制会话");
-    res->success = true;
-    res->message = "No active control session to release.";
+    RCLCPP_INFO(get_logger(), "🛑 控制权已释放，心跳已停止");
+    return {true, "Control released and heartbeat stopped."};
   }
+  return {true, "No active control session to release."};
 }
 
-void X30NavBridge::handleSetGaitRequest(
-  const std::shared_ptr<rcl_interfaces::srv::SetParameters::Request> req,
-  std::shared_ptr<rcl_interfaces::srv::SetParameters::Response> res)
+BackendResult X30Backend::setGait(int gait)
 {
+  if (gait < 0 || gait > 255) {
+    return {false, "Integer value " + std::to_string(gait) + " out of range [0, 255]."};
+  }
+  const auto result = executeActionWithCmdVelSuppressed("set_gait", [this, gait] {
+        return setNavigationGait(static_cast<uint8_t>(gait));
+    });
+  if (result.success) {
+    RCLCPP_INFO(get_logger(), "步态切换完成: %s", result.message.c_str());
+  }
+  return {result.success, result.message};
+}
 
-    // 字符串步态名称 → GaitState 数值的映射表 (大写, 与协议保持一致)
+BackendResult X30Backend::setGait(const std::string & gait)
+{
   static const std::unordered_map<std::string, uint8_t> kGaitNameMap = {
     {"WALK", static_cast<uint8_t>(GaitState::WALK)},
     {"OBSTACLE", static_cast<uint8_t>(GaitState::OBSTACLE)},
@@ -1629,260 +1516,105 @@ void X30NavBridge::handleSetGaitRequest(
     {"L_STAIR", static_cast<uint8_t>(GaitState::L_STAIR)},
   };
 
-  if (req->parameters.size() != 1) {
-    rcl_interfaces::msg::SetParametersResult result;
-    result.successful = false;
-    result.reason = "set_gait expects exactly one parameter named 'gait'.";
-
-    if (req->parameters.empty()) {
-      res->results.push_back(result);
-    } else {
-      res->results.assign(req->parameters.size(), result);
-    }
-    return;
+  const auto it = kGaitNameMap.find(uppercase(gait));
+  if (it != kGaitNameMap.end()) {
+    return setGait(it->second);
   }
-
-  for (const auto & param : req->parameters) {
-    rcl_interfaces::msg::SetParametersResult result;
-
-    if (param.name != "gait") {
-      result.successful = false;
-      result.reason = "Unknown parameter '" + param.name + "'. Only 'gait' is supported.";
-      res->results.push_back(result);
-      continue;
-    }
-
-        // 解析步态值: 支持整数或字符串两种方式
-        // rcl_interfaces::msg::ParameterType: BOOL=1, INT=2, DOUBLE=3, STRING=4, ...
-    uint8_t gait_value = 0;
-    bool parse_ok = false;
-
-    if (param.value.type == rcl_interfaces::msg::ParameterType::PARAMETER_INTEGER) {
-      int64_t raw = param.value.integer_value;
-      if (raw >= 0 && raw <= 255) {
-        gait_value = static_cast<uint8_t>(raw);
-        parse_ok = true;
-      } else {
-        result.successful = false;
-        result.reason = "Integer value " + std::to_string(raw) + " out of range [0, 255].";
-      }
-    } else if (param.value.type == rcl_interfaces::msg::ParameterType::PARAMETER_STRING) {
-            // 转为大写以实现不区分大小写匹配
-      std::string upper = param.value.string_value;
-      std::transform(upper.begin(), upper.end(), upper.begin(), [](unsigned char c) {
-          return static_cast<char>(std::toupper(c));
-            });
-      auto it = kGaitNameMap.find(upper);
-      if (it != kGaitNameMap.end()) {
-        gait_value = it->second;
-        parse_ok = true;
-      } else {
-        result.successful = false;
-        result.reason = "Unknown gait name '" + param.value.string_value +
-          "'. Supported: WALK, OBSTACLE, SLOPE, RUN, STAIR_SOLID, "
-          "STAIR_ACC, STAIR45_ACC, L_WALK, MOUNTAIN, SILENT, L_STAIR.";
-      }
-    } else {
-      result.successful = false;
-      result.reason = "Unsupported parameter type " +
-        std::to_string(static_cast<int>(param.value.type)) +
-        ". Use INTEGER (type=2) or STRING (type=4).";
-    }
-
-    if (parse_ok) {
-      auto action_result = executeActionWithCmdVelSuppressed("set_gait", [this, gait_value]() {
-            return setNavigationGait(gait_value);
-            });
-      result.successful = action_result.success;
-      result.reason = action_result.message;
-      if (action_result.success) {
-        RCLCPP_INFO(this->get_logger(), "步态切换完成: %s", action_result.message.c_str());
-      }
-    }
-
-    res->results.push_back(result);
-  }
+  return {false, "Unknown gait name '" + gait +
+    "'. Supported: WALK, OBSTACLE, SLOPE, RUN, STAIR_SOLID, "
+    "STAIR_ACC, STAIR45_ACC, L_WALK, MOUNTAIN, SILENT, L_STAIR."};
 }
 
-void X30NavBridge::handleSetBodyHeightRequest(
-  const std::shared_ptr<rcl_interfaces::srv::SetParameters::Request> req,
-  std::shared_ptr<rcl_interfaces::srv::SetParameters::Response> res)
+BackendResult X30Backend::setBodyHeight(int32_t height)
 {
-
-  static const std::unordered_map<std::string, int32_t> kBodyHeightNameMap = {
-    {"CRAWL", 0},
-    {"NORMAL", 2},
-  };
-
-  if (req->parameters.size() != 1) {
-    rcl_interfaces::msg::SetParametersResult result;
-    result.successful = false;
-    result.reason = "set_body_height expects exactly one parameter named 'body_height'.";
-
-    if (req->parameters.empty()) {
-      res->results.push_back(result);
-    } else {
-      res->results.assign(req->parameters.size(), result);
-    }
-    return;
+  if (height != 0 && height != 2) {
+    return {false, "Unsupported body_height integer " + std::to_string(height) +
+      ". Use 0 (CRAWL) or 2 (NORMAL)."};
   }
-
-  for (const auto & param : req->parameters) {
-    rcl_interfaces::msg::SetParametersResult result;
-
-    if (param.name != "body_height") {
-      result.successful = false;
-      result.reason = "Unknown parameter '" + param.name + "'. Only 'body_height' is supported.";
-      res->results.push_back(result);
-      continue;
-    }
-
-    int32_t target_value = 0;
-    bool parse_ok = false;
-
-    if (param.value.type == rcl_interfaces::msg::ParameterType::PARAMETER_INTEGER) {
-      const int64_t raw = param.value.integer_value;
-      if (raw == 0 || raw == 2) {
-        target_value = static_cast<int32_t>(raw);
-        parse_ok = true;
-      } else {
-        result.successful = false;
-        result.reason = "Unsupported body_height integer " + std::to_string(raw) +
-          ". Use 0 (CRAWL) or 2 (NORMAL).";
-      }
-    } else if (param.value.type == rcl_interfaces::msg::ParameterType::PARAMETER_STRING) {
-      std::string upper = param.value.string_value;
-      std::transform(upper.begin(), upper.end(), upper.begin(), [](unsigned char c)
-        {return static_cast<char>(std::toupper(c));});
-      auto it = kBodyHeightNameMap.find(upper);
-      if (it != kBodyHeightNameMap.end()) {
-        target_value = it->second;
-        parse_ok = true;
-      } else {
-        result.successful = false;
-        result.reason = "Unknown body_height name '" + param.value.string_value +
-          "'. Supported: CRAWL, NORMAL.";
-      }
-    } else {
-      result.successful = false;
-      result.reason = "Unsupported parameter type " +
-        std::to_string(static_cast<int>(param.value.type)) +
-        ". Use INTEGER (type=2) or STRING (type=4).";
-    }
-
-    if (parse_ok) {
-      auto action_result =
-        executeActionWithCmdVelSuppressed("set_body_height", [this, target_value]()
-          {return setX30BodyHeight(target_value);});
-      result.successful = action_result.success;
-      result.reason = action_result.message;
-      if (action_result.success) {
-        RCLCPP_INFO(this->get_logger(), "身体高度切换完成: %s", action_result.message.c_str());
-      }
-    }
-
-    res->results.push_back(result);
+  const auto result = executeActionWithCmdVelSuppressed("set_body_height", [this, height] {
+        return setX30BodyHeight(height);
+    });
+  if (result.success) {
+    RCLCPP_INFO(get_logger(), "身体高度切换完成: %s", result.message.c_str());
   }
+  return {result.success, result.message};
 }
 
-bool X30NavBridge::parseChargeCommandParameter(
-  const rcl_interfaces::msg::Parameter & param,
-  uint8_t & command,
-  std::string & error) const
+BackendResult X30Backend::setBodyHeight(const std::string & height)
 {
-  if (param.name != "charge_command") {
-    error = "Unknown parameter '" + param.name + "'. Only 'charge_command' is supported.";
-    return false;
-  }
-
-  if (param.value.type == rcl_interfaces::msg::ParameterType::PARAMETER_INTEGER) {
-    const int64_t raw = param.value.integer_value;
-    if (raw >= kChargeCommandStart && raw <= kChargeCommandQuery) {
-      command = static_cast<uint8_t>(raw);
-      return true;
-    }
-    if (raw == 4 || raw == 5) {
-      command = static_cast<uint8_t>(raw);
-      return true;
-    }
-    error = "Integer charge_command " + std::to_string(raw) + " out of range [0, 5].";
-    return false;
-  }
-
-  if (param.value.type == rcl_interfaces::msg::ParameterType::PARAMETER_STRING) {
-    std::string upper = param.value.string_value;
-    std::transform(upper.begin(), upper.end(), upper.begin(), [](unsigned char c) {
-        return static_cast<char>(std::toupper(c));
-        });
-
-    if (upper == "START") {
-      command = kChargeCommandStart;
-      return true;
-    }
-    if (upper == "STOP") {
-      command = kChargeCommandStop;
-      return true;
-    }
-    if (upper == "RESET") {
-      command = kChargeCommandReset;
-      return true;
-    }
-    if (upper == "QUERY") {
-      command = kChargeCommandQuery;
-      return true;
-    }
-    if (upper == "UNDOCK_START") {
-      command = 4;
-      return true;
-    }
-    if (upper == "UNDOCK_STOP") {
-      command = 5;
-      return true;
-    }
-
-    error = "Unknown charge_command '" + param.value.string_value +
-      "'. Supported: start, stop, reset, query, undock_start, undock_stop, or integer 0..5.";
-    return false;
-  }
-
-  error = "Unsupported charge_command parameter type " +
-    std::to_string(static_cast<int>(param.value.type)) +
-    ". Use INTEGER (type=2) or STRING (type=4).";
-  return false;
+  const auto name = uppercase(height);
+  if (name == "CRAWL") {return setBodyHeight(0);}
+  if (name == "NORMAL") {return setBodyHeight(2);}
+  return {false, "Unknown body_height name '" + height + "'. Supported: CRAWL, NORMAL."};
 }
 
-std::string X30NavBridge::encodeChargeCommandResult(const ChargeCommandResult & result) const
+BackendResult X30Backend::chargeCommand(int command)
+{
+  return waitForChargeCommand(static_cast<int64_t>(command));
+}
+
+BackendResult X30Backend::chargeCommand(const std::string & command)
+{
+  return waitForChargeCommand(command);
+}
+
+BackendResult X30Backend::waitForChargeCommand(const ChargeCommandValue & value)
+{
+  auto result = std::make_shared<std::promise<BackendResult>>();
+  auto future = result->get_future();
+  submitChargeCommand(value, [result](const BackendResult & reply) {result->set_value(reply);});
+  return future.get();
+}
+
+std::string X30Backend::encodeChargeCommandResult(const ChargeCommandResult & result) const
 {
   return "{\"charge_state\":" + std::to_string(result.charge_state) +
          ",\"state_name\":\"" + escapeJsonString(result.state_name) +
          "\",\"message\":\"" + escapeJsonString(result.message) + "\"}";
 }
 
-void X30NavBridge::enqueueChargeCommand(
-  std::shared_ptr<rmw_request_id_t> header,
-  std::shared_ptr<rcl_interfaces::srv::SetParameters::Request> request)
+void X30Backend::submitChargeCommand(const ChargeCommandValue & value, ResultCallback complete)
 {
+  const auto deadline = std::chrono::steady_clock::now() +
+    std::chrono::milliseconds(charge_command_timeout_ms_);
+  uint8_t command;
+  if (const auto * number = std::get_if<int64_t>(&value)) {
+    if (*number < 0 || *number > 5) {
+      complete({false, "Integer charge_command " + std::to_string(*number) +
+          " out of range [0, 5]."});
+      return;
+    }
+    command = static_cast<uint8_t>(*number);
+  } else {
+    static const std::unordered_map<std::string, uint8_t> commands{
+      {"START", kChargeCommandStart}, {"STOP", kChargeCommandStop},
+      {"RESET", kChargeCommandReset}, {"QUERY", kChargeCommandQuery},
+      {"UNDOCK_START", 4}, {"UNDOCK_STOP", 5},
+    };
+    const auto & name = std::get<std::string>(value);
+    const auto it = commands.find(uppercase(name));
+    if (it == commands.end()) {
+      complete({false, "Unknown charge_command '" + name +
+          "'. Supported: start, stop, reset, query, undock_start, undock_stop, or integer 0..5."});
+      return;
+    }
+    command = it->second;
+  }
+
   {
     std::lock_guard<std::mutex> lock(charge_queue_mutex_);
     if (running_ && charge_requests_.size() < 4) {
-      charge_requests_.push_back({header, request, std::chrono::steady_clock::now() +
-          std::chrono::milliseconds(charge_command_timeout_ms_)});
+      charge_requests_.push_back({command, std::move(complete), deadline});
       charge_queue_cv_.notify_one();
       return;
     }
   }
-  rcl_interfaces::srv::SetParameters::Response response;
-  rcl_interfaces::msg::SetParametersResult result;
-  result.successful = false;
-  result.reason = "X30 charge service queue is full or shutting down; retry later.";
-  response.results.assign(std::max(size_t{1}, request->parameters.size()), result);
-  charge_command_srv_->send_response(*header, response);
+  complete({false, "X30 charge service queue is full or shutting down; retry later."});
 }
 
-void X30NavBridge::chargeWorkerLoop()
+void X30Backend::chargeWorkerLoop()
 {
-    // One owner preserves QUERY as a barrier after earlier charge commands.
-    // ROS callbacks remain runnable even if the robot never reaches idle.
+  // Keep QUERY behind earlier commands, including commands that time out.
   while (true) {
     PendingChargeRequest pending;
     {
@@ -1892,65 +1624,22 @@ void X30NavBridge::chargeWorkerLoop()
       pending = std::move(charge_requests_.front());
       charge_requests_.pop_front();
     }
-    auto response = std::make_shared<rcl_interfaces::srv::SetParameters::Response>();
+    BackendResult response;
     try {
-      processChargeCommand(pending.request, response, pending.deadline);
+      const auto result = executeChargeCommand(pending.command, pending.deadline);
+      response = {result.success, encodeChargeCommandResult(result)};
     } catch (const std::exception & error) {
-      rcl_interfaces::msg::SetParametersResult failure;
-      failure.successful = false;
-      failure.reason = std::string("X30 charge request failed: ") + error.what();
-      response->results.assign(std::max(size_t{1}, pending.request->parameters.size()), failure);
+      response = {false, std::string("X30 charge request failed: ") + error.what()};
     }
     try {
-      charge_command_srv_->send_response(*pending.header, *response);
+      pending.complete(response);
     } catch (const std::exception & error) {
       RCLCPP_WARN(get_logger(), "X30 charge reply failed: %s", error.what());
     }
   }
 }
 
-void X30NavBridge::handleChargeCommandRequest(
-  const std::shared_ptr<rcl_interfaces::srv::SetParameters::Request> req,
-  std::shared_ptr<rcl_interfaces::srv::SetParameters::Response> res)
-{
-  processChargeCommand(req, res, std::chrono::steady_clock::now() +
-                         std::chrono::milliseconds(charge_command_timeout_ms_));
-}
-
-void X30NavBridge::processChargeCommand(
-  const std::shared_ptr<rcl_interfaces::srv::SetParameters::Request> & req,
-  const std::shared_ptr<rcl_interfaces::srv::SetParameters::Response> & res,
-  std::chrono::steady_clock::time_point deadline)
-{
-  rcl_interfaces::msg::SetParametersResult result;
-
-  if (req->parameters.size() != 1) {
-    result.successful = false;
-    result.reason = "charge_command expects exactly one parameter named 'charge_command'.";
-    if (req->parameters.empty()) {
-      res->results.push_back(result);
-    } else {
-      res->results.assign(req->parameters.size(), result);
-    }
-    return;
-  }
-
-  uint8_t command = kChargeCommandStart;
-  std::string error;
-  if (!parseChargeCommandParameter(req->parameters.front(), command, error)) {
-    result.successful = false;
-    result.reason = error;
-    res->results.push_back(result);
-    return;
-  }
-
-  const ChargeCommandResult charge_result = executeChargeCommand(command, deadline);
-  result.successful = charge_result.success;
-  result.reason = encodeChargeCommandResult(charge_result);
-  res->results.push_back(result);
-}
-
-X30NavBridge::ChargeCommandResult X30NavBridge::executeChargeCommand(
+X30Backend::ChargeCommandResult X30Backend::executeChargeCommand(
   uint8_t command, std::chrono::steady_clock::time_point deadline)
 {
   ChargeCommandResult result;
@@ -2125,24 +1814,6 @@ X30NavBridge::ChargeCommandResult X30NavBridge::executeChargeCommand(
   return result;
 }
 
-// ============================================================================
-void X30NavBridge::onControlInputUpdated()
-{
-  acquireControl();
-}
-
-void NavBridgeBase::cmdVelCallback(const geometry_msgs::msg::Twist::SharedPtr msg)
-{
-  target_vx_.store(msg->linear.x);
-  target_vy_.store(msg->linear.y);
-  target_vyaw_.store(msg->angular.z);
-
-    // 更新最后一次收到有效指令的时间
-  last_active_time_.store(std::chrono::steady_clock::now());
-  onControlInputUpdated();
-}
-
-NavBridgeBase::NavBridgeBase(const std::string & node_name, const rclcpp::NodeOptions & options)
-: rclcpp::Node(node_name, options) {}
-
 }  // namespace nav_bridge
+
+PLUGINLIB_EXPORT_CLASS(nav_bridge::X30Backend, nav_bridge::RobotBackend)

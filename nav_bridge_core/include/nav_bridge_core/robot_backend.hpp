@@ -5,9 +5,11 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
 namespace rclcpp {class Node;}
@@ -42,6 +44,7 @@ struct BackendState
   double vy{0.0};
   double vyaw{0.0};
   double battery_percent{-1.0};
+  std::optional<int32_t> basic_state_code;
 };
 
 struct BackendImu
@@ -57,7 +60,7 @@ struct BackendOdometry
   double qx{0.0}, qy{0.0}, qz{0.0}, qw{1.0};
   double vx{0.0}, vy{0.0}, vz{0.0};
   double wx{0.0}, wy{0.0}, wz{0.0};
-  uint64_t timestamp_ns{0};
+  std::optional<uint64_t> timestamp_ns;
   std::array<double, 36> pose_covariance{};
   std::array<double, 36> twist_covariance{};
 };
@@ -89,6 +92,8 @@ struct BackendCapabilities
   bool joints{false};
   bool raw_velocity{false};
   bool publish_cached_battery{false};
+  bool event_driven_state{false};
+  bool reliable_imu{false};
 };
 
 class RobotBackend {
@@ -99,6 +104,9 @@ public:
   using JointCallback = std::function<void(const BackendJointState &)>;
   using FaultCallback = std::function<void(const BackendFault &)>;
   using RawVelocityCallback = std::function<void(double, double, double)>;
+  using BatteryCallback = std::function<void(uint8_t)>;
+  using ResultCallback = std::function<void(const BackendResult &)>;
+  using ChargeCommandValue = std::variant<int64_t, std::string>;
 
     // Destruction must stop and join any workers that can invoke callbacks.
   virtual ~RobotBackend() = default;
@@ -136,9 +144,26 @@ public:
   {
     return {false, "Body height is unsupported by this backend"};
   }
+  virtual BackendResult setBodyHeight(const std::string &)
+  {
+    return {false, "Expected an integer body_height"};
+  }
   virtual BackendResult chargeCommand(int)
   {
     return {false, "Charging is unsupported by this backend"};
+  }
+  // A backend may defer completion. Its workers must finish before destruction returns.
+  virtual void submitChargeCommand(const ChargeCommandValue & value, ResultCallback complete)
+  {
+    if (const auto * number = std::get_if<int64_t>(&value)) {
+      if (*number < std::numeric_limits<int>::min() || *number > std::numeric_limits<int>::max()) {
+        complete({false, "Integer parameter 'charge_command' is out of range"});
+      } else {
+        complete(chargeCommand(static_cast<int>(*number)));
+      }
+    } else {
+      complete(chargeCommand(std::get<std::string>(value)));
+    }
   }
 
   virtual BackendResult connect() = 0;
@@ -158,6 +183,7 @@ public:
   virtual void setJointCallback(JointCallback callback) = 0;
   virtual void setFaultCallback(FaultCallback callback) = 0;
   virtual void setRawVelocityCallback(RawVelocityCallback) {}
+  virtual void setBatteryCallback(BatteryCallback) {}
 };
 
 using RobotBackendPtr = std::unique_ptr<RobotBackend>;

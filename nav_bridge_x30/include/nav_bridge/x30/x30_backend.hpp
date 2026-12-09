@@ -1,7 +1,7 @@
 #pragma once
 
-/// @file x30_nav_bridge.hpp
-/// @brief 绝影X30导航桥接子类 — 基于UDP模拟手柄轴指令
+/// @file x30_backend.hpp
+/// @brief 绝影X30后端 — 基于UDP模拟手柄轴指令
 
 #include <atomic>
 #include <chrono>
@@ -16,28 +16,30 @@
 #include <utility>
 
 #include "nav_bridge/x30/action_executor.hpp"
-#include "nav_bridge/x30/nav_bridge_base.hpp"
-#include "nav_bridge/robot_backend.hpp"
+#include "nav_bridge_core/robot_backend.hpp"
 #include "nav_bridge/x30/robot_state_store.hpp"
 #include "nav_bridge/x30/udp_transport.hpp"
 #include "nav_bridge/x30/x30_protocol.hpp"
-#include <rcl_interfaces/msg/parameter.hpp>
-#include <rcl_interfaces/msg/parameter_type.hpp>
-#include <rcl_interfaces/srv/set_parameters.hpp>
+#include "rclcpp/rclcpp.hpp"
+#include "rviz_2d_overlay_msgs/msg/overlay_text.hpp"
+#include "std_msgs/msg/int32.hpp"
+#include "tf2_ros/transform_broadcaster.hpp"
 
 namespace nav_bridge
 {
 
-class X30NavBridge : public NavBridgeBase, public RobotBackend {
+class X30Backend final : public RobotBackend {
 public:
-  explicit X30NavBridge(const rclcpp::NodeOptions & options = rclcpp::NodeOptions());
-  ~X30NavBridge() override;
+  X30Backend() = default;
+  ~X30Backend() override;
 
-  bool initialize() override;
-  void shutdown() override;
+  void configure(rclcpp::Node & node) override;
+  BackendCapabilities capabilities() const override;
+  std::optional<std::chrono::milliseconds> pollPeriod() const override;
+  void poll() override;
+  size_t velocityQueueDepth() const override {return 10;}
+  bool serializeRosCallbacks() const override {return true;}
 
-    // RobotBackend compatibility surface. The existing ROS handlers remain
-    // available while X30-specific internals are migrated behind this API.
   BackendResult connect() override;
   BackendResult disconnect() override;
   BackendResult takeControl() override;
@@ -46,52 +48,36 @@ public:
   BackendResult stand() override;
   BackendResult lie() override;
   BackendResult softEstop(bool enabled) override;
-  BackendResult setMode(int mode) override {return {false, "X30 mode API is not mapped."};}
-  BackendResult setSpeed(int speed_level) override
-  {
-    return {false, "X30 speed-level API is not mapped."};
-  }
+  BackendResult setMode(int) override {return {false, "X30 mode API is not mapped."};}
+  BackendResult setSpeed(int) override {return {false, "X30 speed-level API is not mapped."};}
+  BackendResult setGait(int gait) override;
+  BackendResult setGait(const std::string & gait) override;
+  BackendResult setBodyHeight(int32_t height) override;
+  BackendResult setBodyHeight(const std::string & height) override;
+  BackendResult chargeCommand(int command) override;
+  BackendResult chargeCommand(const std::string & command) override;
+  void submitChargeCommand(const ChargeCommandValue & value, ResultCallback complete) override;
   BackendState state() const override;
-  void setStateCallback(StateCallback callback) override;
+  void setStateCallback(StateCallback callback) override {state_callback_ = std::move(callback);}
   void setImuCallback(ImuCallback callback) override {imu_callback_ = std::move(callback);}
   void setOdometryCallback(OdometryCallback callback) override
   {
     odom_callback_ = std::move(callback);
   }
-  void setJointCallback(JointCallback callback) override {joint_callback_ = std::move(callback);}
-  void setFaultCallback(FaultCallback callback) override {fault_callback_ = std::move(callback);}
-
-protected:
-  void sendVelocityCommand(double vx, double vy, double vyaw) override;
-  void sendGaitCommand(uint32_t gait_cmd_code) override;
-  void processIncomingData() override;
-  void onControlInputUpdated() override;
-  void handleStandRequest(
-    const std::shared_ptr<std_srvs::srv::Trigger::Request> req,
-    std::shared_ptr<std_srvs::srv::Trigger::Response> res) override;
-  void handleLieRequest(
-    const std::shared_ptr<std_srvs::srv::Trigger::Request> req,
-    std::shared_ptr<std_srvs::srv::Trigger::Response> res) override;
-  void handleSoftEstopRequest(
-    const std::shared_ptr<std_srvs::srv::Trigger::Request> req,
-    std::shared_ptr<std_srvs::srv::Trigger::Response> res) override;
-  void handleReleaseControlRequest(
-    const std::shared_ptr<std_srvs::srv::Trigger::Request> req,
-    std::shared_ptr<std_srvs::srv::Trigger::Response> res) override;
-  void handleSetGaitRequest(
-    const std::shared_ptr<rcl_interfaces::srv::SetParameters::Request> req,
-    std::shared_ptr<rcl_interfaces::srv::SetParameters::Response> res) override;
-  void handleSetBodyHeightRequest(
-    const std::shared_ptr<rcl_interfaces::srv::SetParameters::Request> req,
-    std::shared_ptr<rcl_interfaces::srv::SetParameters::Response> res) override;
-  void handleChargeCommandRequest(
-    const std::shared_ptr<rcl_interfaces::srv::SetParameters::Request> req,
-    std::shared_ptr<rcl_interfaces::srv::SetParameters::Response> res) override;
-  void handleReadyRequest(
-    const std::shared_ptr<std_srvs::srv::Trigger::Request> req,
-    std::shared_ptr<std_srvs::srv::Trigger::Response> res);
+  void setJointCallback(JointCallback) override {}
+  void setFaultCallback(FaultCallback) override {}
+  void setBatteryCallback(BatteryCallback callback) override
+  {
+    battery_callback_ = std::move(callback);
+  }
 
 private:
+  void shutdown();
+  void sendVelocityCommand(double vx, double vy, double vyaw);
+  void sendGaitCommand(uint32_t gait_cmd_code);
+  rclcpp::Logger get_logger() const {return node_->get_logger();}
+  rclcpp::Clock::SharedPtr get_clock() const {return node_->get_clock();}
+
   struct ControlPulse
   {
     bool session_started{false};
@@ -154,25 +140,14 @@ private:
   bool switchToManualModeAfterCharge(std::chrono::steady_clock::time_point deadline);
   bool isFailureChargeState(uint16_t state) const;
   bool isExpectedChargeStateForCommand(uint8_t command, uint16_t state) const;
-  bool parseChargeCommandParameter(
-    const rcl_interfaces::msg::Parameter & param,
-    uint8_t & command,
-    std::string & error) const;
   ChargeCommandResult executeChargeCommand(
-    uint8_t command,
-    std::chrono::steady_clock::time_point deadline);
-  void processChargeCommand(
-    const std::shared_ptr<rcl_interfaces::srv::SetParameters::Request> & req,
-    const std::shared_ptr<rcl_interfaces::srv::SetParameters::Response> & res,
-    std::chrono::steady_clock::time_point deadline);
-  void enqueueChargeCommand(
-    std::shared_ptr<rmw_request_id_t> header,
-    std::shared_ptr<rcl_interfaces::srv::SetParameters::Request> request);
+    uint8_t command, std::chrono::steady_clock::time_point deadline);
+  BackendResult waitForChargeCommand(const ChargeCommandValue & value);
   void chargeWorkerLoop();
   struct PendingChargeRequest
   {
-    std::shared_ptr<rmw_request_id_t> header;
-    std::shared_ptr<rcl_interfaces::srv::SetParameters::Request> request;
+    uint8_t command;
+    ResultCallback complete;
     std::chrono::steady_clock::time_point deadline;
   };
   std::thread charge_worker_thread_;
@@ -190,7 +165,11 @@ private:
   void handleBattery(const x30_protocol::BatterySensorData & data);
 
     // ===================== 定频发送轴指令 =====================
-  void sendCmdVelTick();
+  double target_vx_{0.0};
+  double target_vy_{0.0};
+  double target_vyaw_{0.0};
+  std::atomic<std::chrono::steady_clock::time_point> last_active_time_{
+    std::chrono::steady_clock::time_point::min()};
 
     // ===================== 参数 =====================
   std::string motion_host_ip_;
@@ -228,12 +207,17 @@ private:
     // ===================== 业务模块 =====================
   RobotStateStore state_store_;
   std::unique_ptr<ActionExecutor> action_executor_;
-  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr ready_srv_;
-  StateCallback backend_state_callback_;
+  rclcpp::Node * node_{nullptr};
+  std::string odom_frame_id_;
+  std::string base_frame_id_;
+  std::unique_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster_;
+  rclcpp::Publisher<std_msgs::msg::Int32>::SharedPtr body_height_state_pub_, charge_state_pub_;
+  rclcpp::Publisher<rviz_2d_overlay_msgs::msg::OverlayText>::SharedPtr battery_text_pub_;
+  StateCallback state_callback_;
   ImuCallback imu_callback_;
   OdometryCallback odom_callback_;
-  JointCallback joint_callback_;
-  FaultCallback fault_callback_;
+  BatteryCallback battery_callback_;
+  std::atomic<int> battery_level_{-1};
 };
 
 }  // namespace nav_bridge

@@ -48,7 +48,7 @@ source /opt/ros/jazzy/setup.bash
 sudo apt install ros-jazzy-rmw-cyclonedds-cpp ros-jazzy-cyclonedds
 colcon build --packages-up-to nav_bridge_cyvet nav_bridge \
   --symlink-install --parallel-workers 2 \
-  --cmake-args -DNAV_BRIDGE_BUILD_X30=OFF -DBUILD_TESTING=OFF
+  --cmake-args -DBUILD_TESTING=OFF
 source install/setup.bash
 ros2 launch nav_bridge nav_bridge.launch.py robot_type:=cyvet
 ```

@@ -1,5 +1,6 @@
 nav_bridge_node:
   ros__parameters:
+    backend_plugin: "nav_bridge::X30Backend"
     # === 运动主机 (103) ===
     motion_host_ip: "192.168.1.103"
     motion_host_port: 43893

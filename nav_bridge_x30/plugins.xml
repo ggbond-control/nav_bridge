@@ -1,0 +1,4 @@
+<library path="nav_bridge_x30_backend">
+  <class name="nav_bridge::X30Backend" type="nav_bridge::X30Backend"
+         base_class_type="nav_bridge::RobotBackend"/>
+</library>

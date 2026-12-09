@@ -9,7 +9,7 @@ TANK 是本项目为新增四轮巡检车定义的平台标识。首期接入运
 `libcurl4-openssl-dev libjsoncpp-dev pkg-config`。
 
 ```bash
-colcon build --packages-up-to nav_bridge_tank nav_bridge --cmake-args -DNAV_BRIDGE_BUILD_X30=OFF
+colcon build --packages-up-to nav_bridge_tank nav_bridge
 source install/setup.bash
 ros2 launch nav_bridge nav_bridge.launch.py robot_type:=tank
 ```

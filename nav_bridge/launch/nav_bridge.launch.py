@@ -18,21 +18,15 @@ def launch_node(context):
     robot_type = LaunchConfiguration('robot_type').perform(context) or default_type
     robot_type = 'd1_max' if robot_type == 'd1m' else robot_type
     plugins = {
+        'x30': 'nav_bridge::X30Backend',
         'tank': 'nav_bridge::TankBackend',
         'r750': 'nav_bridge::R750Backend',
         'cyvet': 'nav_bridge::CyvetBackend',
         'd1_max': 'nav_bridge::D1MaxBackend',
     }
-    if robot_type == 'x30':
-        package = 'nav_bridge'
-        executable = 'x30_nav_bridge_node'
-        model_share = pkg_dir
-    elif robot_type in plugins:
-        model_share = get_package_share_directory(f'nav_bridge_{robot_type}')
-        package = 'nav_bridge_core'
-        executable = 'nav_bridge_node'
-    else:
+    if robot_type not in plugins:
         raise RuntimeError(f'Unsupported robot_type: {robot_type}')
+    model_share = get_package_share_directory(f'nav_bridge_{robot_type}')
 
     params_file = os.path.join(model_share, 'config', f'{robot_type}_params.yaml')
     params_override = LaunchConfiguration('params_file').perform(context)
@@ -47,13 +41,11 @@ def launch_node(context):
         elif not os.environ.get('CYCLONEDDS_URI'):
             cyclone_file = os.path.join(model_share, 'config', 'cyvet_cyclonedds.xml')
             environment['CYCLONEDDS_URI'] = 'file://' + os.path.abspath(cyclone_file)
-    parameters = [params_file]
-    if robot_type in plugins:
-        # Older params_file overrides predate backend_plugin.
-        parameters.append({'backend_plugin': plugins[robot_type]})
+    # Older params_file overrides predate backend_plugin.
+    parameters = [params_file, {'backend_plugin': plugins[robot_type]}]
     nav_bridge_node = Node(
-        package=package,
-        executable=executable,
+        package='nav_bridge_core',
+        executable='nav_bridge_node',
         name='nav_bridge_node',
         output='screen',
         parameters=parameters,

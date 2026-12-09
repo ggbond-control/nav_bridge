@@ -7,6 +7,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "geometry_msgs/msg/twist.hpp"
@@ -69,8 +70,11 @@ public:
 
     const auto caps = backend_->capabilities();
     if (caps.imu) {
-      const auto frame = declare_parameter<std::string>("imu_frame_id", "imu_link", startup);
-      imu_pub_ = create_publisher<sensor_msgs::msg::Imu>("/imu/data", rclcpp::SensorDataQoS());
+      const auto frame = has_parameter("imu_frame_id") ?
+        get_parameter("imu_frame_id").as_string() :
+        declare_parameter<std::string>("imu_frame_id", "imu_link", startup);
+      const auto qos = caps.reliable_imu ? rclcpp::QoS(10) : rclcpp::SensorDataQoS();
+      imu_pub_ = create_publisher<sensor_msgs::msg::Imu>("/imu/data", qos);
       backend_->setImuCallback([this, frame](const BackendImu & data) {
           sensor_msgs::msg::Imu msg;
           msg.header.stamp = now();
@@ -94,15 +98,18 @@ public:
             });
     }
     if (caps.odometry) {
-      const auto frame = declare_parameter<std::string>("odom_frame_id", "odom", startup);
-      const auto child_frame = declare_parameter<std::string>(
-                "base_frame_id", "base_link", startup);
+      const auto frame = has_parameter("odom_frame_id") ?
+        get_parameter("odom_frame_id").as_string() :
+        declare_parameter<std::string>("odom_frame_id", "odom", startup);
+      const auto child_frame = has_parameter("base_frame_id") ?
+        get_parameter("base_frame_id").as_string() :
+        declare_parameter<std::string>("base_frame_id", "base_link", startup);
       odom_pub_ = create_publisher<nav_msgs::msg::Odometry>("/leg_odom", 10);
       backend_->setOdometryCallback([this, frame, child_frame](const BackendOdometry & data) {
           nav_msgs::msg::Odometry msg;
-          msg.header.stamp = data.timestamp_ns > 0 &&
-          data.timestamp_ns / 1000000000 <= std::numeric_limits<int32_t>::max() ?
-          rclcpp::Time(static_cast<int64_t>(data.timestamp_ns)) :
+          msg.header.stamp = data.timestamp_ns &&
+          *data.timestamp_ns / 1000000000 <= std::numeric_limits<int32_t>::max() ?
+          rclcpp::Time(static_cast<int64_t>(*data.timestamp_ns)) :
           now();
           msg.header.frame_id = frame;
           msg.child_frame_id = child_frame;
@@ -156,6 +163,10 @@ public:
         }
         fault_pub_->publish(msg);
         });
+    if (caps.event_driven_state) {
+      backend_->setStateCallback([this](const BackendState & state) {publishMotionState(state);});
+      backend_->setBatteryCallback([this](uint8_t level) {publishBattery(level);});
+    }
 
     if (!serialize_callbacks) {
       service_group_ = create_callback_group(rclcpp::CallbackGroupType::Reentrant);
@@ -172,16 +183,25 @@ public:
         return backend_->setSpeed(value);
                                                                                                               });
     addParameterService("set_body_height", "body_height", caps.body_height,
-      [this](int value) {return backend_->setBodyHeight(value);});
-    addParameterService("charge_command", "charge_command", caps.charge,
-      [this](int value) {return backend_->chargeCommand(value);},
-      [this](const std::string & value) {return backend_->chargeCommand(value);});
+      [this](int value) {return backend_->setBodyHeight(value);},
+      [this](const std::string & value) {return backend_->setBodyHeight(value);});
+    addParameterService("charge_command", "charge_command", caps.charge, {}, {},
+      [this](const RobotBackend::ChargeCommandValue & value,
+      RobotBackend::ResultCallback complete) {
+        backend_->submitChargeCommand(value, std::move(complete));
+      });
 
     const auto poll_period = backend_->pollPeriod();
     const auto period = poll_period ? *poll_period : state_period;
     status_timer_ = create_wall_timer(period, [this, caps] {
           backend_->poll();
-          publishState(backend_->state(), caps.publish_cached_battery);
+          if (!caps.event_driven_state) {
+            const auto state = backend_->state();
+            publishMotionState(state);
+            if ((state.connected || caps.publish_cached_battery) && state.battery_percent >= 0.0) {
+              publishBattery(static_cast<uint8_t>(std::clamp(state.battery_percent, 0.0, 100.0)));
+            }
+          }
           std_msgs::msg::String status;
           status.data = backend_->diagnostics();
           status_pub_->publish(status);
@@ -197,19 +217,21 @@ public:
   ~NavBridgeNode() override {backend_.reset();}
 
 private:
-  void publishState(const BackendState & state, bool publish_cached_battery)
+  void publishMotionState(const BackendState & state)
   {
     std_msgs::msg::Int32 basic;
-    basic.data = static_cast<int>(state.motion_state);
+    basic.data = state.basic_state_code.value_or(static_cast<int32_t>(state.motion_state));
     state_pub_->publish(basic);
     std_msgs::msg::Int32 gait;
     gait.data = state.mode;
     gait_pub_->publish(gait);
-    if ((state.connected || publish_cached_battery) && state.battery_percent >= 0.0) {
-      std_msgs::msg::UInt8 battery;
-      battery.data = static_cast<uint8_t>(std::clamp(state.battery_percent, 0.0, 100.0));
-      battery_pub_->publish(battery);
-    }
+  }
+
+  void publishBattery(uint8_t level)
+  {
+    std_msgs::msg::UInt8 battery;
+    battery.data = level;
+    battery_pub_->publish(battery);
   }
 
   void addTrigger(const std::string & name, std::function<BackendResult()> operation)
@@ -226,12 +248,25 @@ private:
   void addParameterService(
     const std::string & name, const std::string & parameter_name, bool supported,
     std::function<BackendResult(int)> operation,
-    std::function<BackendResult(const std::string &)> string_operation = {})
+    std::function<BackendResult(const std::string &)> string_operation = {},
+    std::function<void(
+      const RobotBackend::ChargeCommandValue &, RobotBackend::ResultCallback)> submit = {})
   {
-    parameter_services_.push_back(create_service<rcl_interfaces::srv::SetParameters>("~/" + name,
-      [this, name, parameter_name, supported, operation, string_operation](
-        rcl_interfaces::srv::SetParameters::Request::SharedPtr request,
-        rcl_interfaces::srv::SetParameters::Response::SharedPtr response) {
+    using Service = rcl_interfaces::srv::SetParameters;
+    parameter_services_.push_back(create_service<Service>("~/" + name,
+      [this, name, parameter_name, supported, operation, string_operation, submit](
+        rclcpp::Service<Service>::SharedPtr service,
+        std::shared_ptr<rmw_request_id_t> header,
+        Service::Request::SharedPtr request) {
+        const auto count = std::max<size_t>(1, request->parameters.size());
+        const auto complete = [service, header, count](const BackendResult & result) {
+          Service::Response response;
+          rcl_interfaces::msg::SetParametersResult item;
+          item.successful = result.success;
+          item.reason = result.message;
+          response.results.assign(count, item);
+          service->send_response(*header, response);
+        };
         BackendResult result{false,
           "Expected one integer parameter named '" + parameter_name + "'"};
         if (!supported) {
@@ -240,6 +275,14 @@ private:
         request->parameters.front().name == parameter_name)
         {
           const auto & value = request->parameters.front().value;
+          if (submit && value.type == rcl_interfaces::msg::ParameterType::PARAMETER_INTEGER) {
+            submit(value.integer_value, complete);
+            return;
+          }
+          if (submit && value.type == rcl_interfaces::msg::ParameterType::PARAMETER_STRING) {
+            submit(value.string_value, complete);
+            return;
+          }
           if (value.type == rcl_interfaces::msg::ParameterType::PARAMETER_INTEGER) {
             if (value.integer_value < std::numeric_limits<int>::min() ||
             value.integer_value > std::numeric_limits<int>::max())
@@ -254,10 +297,7 @@ private:
             result = string_operation(value.string_value);
           }
         }
-        rcl_interfaces::msg::SetParametersResult item;
-        item.successful = result.success;
-        item.reason = result.message;
-        response->results.assign(std::max<size_t>(1, request->parameters.size()), item);
+        complete(result);
             }, rclcpp::ServicesQoS(), service_group_));
   }
 

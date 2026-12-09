@@ -158,7 +158,9 @@ public:
     sample.wx = data.omega_body[0]; sample.wy = data.omega_body[1]; sample.wz = data.omega_body[2];
     sample.px = data.position[0]; sample.py = data.position[1]; sample.pz = data.position[2];
     // The ROS bridge historically stamps D1 odometry with its ROS clock.
-    sample.timestamp_ns = owner_.ros_ ? 0 : data.time_stamp;
+    if (!owner_.ros_ && data.time_stamp > 0) {
+      sample.timestamp_ns = data.time_stamp;
+    }
     OdometryCallback callback;
     {std::lock_guard<std::mutex> lock(owner_.mutex_); callback = owner_.odom_callback_;}
     if (callback) {callback(sample);}

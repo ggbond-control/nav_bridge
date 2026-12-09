@@ -4,7 +4,7 @@
 TANK 四轮巡检车的 HTTP 控制、参数、服务语义与验证方式见 [TANK.md](TANK.md)，
 通过 `robot_type:=tank` 启动；以下章节主要描述 X30。
 
-`nav_bridge` 是一个基于 C++ 的 ROS2 节点，用来把上层导航系统的标准接口桥接到绝影 X30 的 UDP 控制协议上。
+`nav_bridge` 提供 ROS 2 启动入口。通用节点加载 X30 插件，将上层导航接口桥接到 X30 UDP 协议。
 
 它主要完成两件事：
 
@@ -32,7 +32,7 @@ TANK 四轮巡检车的 HTTP 控制、参数、服务语义与验证方式见 [T
    - 提供基于 `condition_variable` 的状态等待能力
    - 替代旧版本里 scattered 的原子变量和轮询等待
 
-4. **控制权层：`X30NavBridge` 内部 heartbeat ownership**
+4. **控制权层：`X30Backend` 内部 heartbeat ownership**
    - 控制权由节点内部显式持有
    - heartbeat 与 query 由统一控制定时器直接管理
    - 只会在 `~/release_control` 时显式释放，不再按 `/cmd_vel` 超时自动停心跳
@@ -42,16 +42,16 @@ TANK 四轮巡检车的 HTTP 控制、参数、服务语义与验证方式见 [T
    - 负责冷启动接管预热、必要时的重复发令、状态等待和超时判定
    - 是当前所有动作业务逻辑的核心
 
-6. **ROS 装配层：`X30NavBridge`**
-   - 创建 ROS2 订阅、发布器、服务
-   - 启动接收线程和控制定时器
-   - 将底层状态转换为 ROS2 消息
-   - 自己不再承担大段动作状态机逻辑
+6. **ROS 装配层（`nav_bridge_core` 与 `X30Backend`）**
+   - 通用节点托管速度订阅、动作服务以及通用状态、IMU、里程计和电量话题
+   - X30 插件负责 UDP 收发和控制时序，并发布 TF、机身高度、充电状态和 RViz 电量文本
 
 ```mermaid
 graph TD;
-    A[ROS2 Nav / SLAM / Control] -->|/cmd_vel / services| B[X30NavBridge]
-    B -->|topics / tf| A
+    A[ROS2 Nav / SLAM / Control] -->|/cmd_vel / services| N[NavBridgeNode]
+    N -->|topics| A
+    N <-->|RobotBackend| B[X30Backend]
+    B -->|X30 topics / TF| A
 
     subgraph nav_bridge
         B --> C[ActionExecutor]
@@ -75,7 +75,7 @@ X30 并不是“发一条动作指令就一定立刻执行”的设备。对于�
 
 当前实现中的控制接管逻辑如下：
 
-- 控制权由 `X30NavBridge` 内部显式持有
+- 控制权由 `X30Backend` 内部显式持有
 - 持有控制权期间，统一控制定时器会持续发送：
   - `CMD_HEARTBEAT` (`0x21040001`)
   - 首次接管时附带 `CMD_QUERY_103` (`0x21020001`)
@@ -111,7 +111,7 @@ X30 并不是“发一条动作指令就一定立刻执行”的设备。对于�
 
 `stand` 是当前最核心的业务服务，用于把机器人从静态或异常态拉到可导航工作态。
 
-当前实现的目标不是“机械地执行固定脚本”，而是把机器人**收敛到 `RL_MODE + stand_target_gait`**。默认目标步态为 `MOUNTAIN(33)`，可在 `config/x30_params.yaml` 中改为 `L_STAIR(36)` 等受支持的 RL 类目标步态。
+当前实现的目标不是“机械地执行固定脚本”，而是把机器人**收敛到 `RL_MODE + stand_target_gait`**。默认目标步态为 `MOUNTAIN(33)`，可在 `nav_bridge_x30/config/x30_params.yaml` 中改为 `L_STAIR(36)` 等受支持的 RL 类目标步态。
 在当前代码和实机表现下，主要流程通常是：
 
 1. 如果在 `SOFT_ESTOP`，先恢复到 `LYING_DOWN`
@@ -364,7 +364,7 @@ ros2 service call /nav_bridge_node/set_body_height rcl_interfaces/srv/SetParamet
 
 ## 7. 配置参数
 
-默认参数位于 `config/x30_params.yaml`。
+默认参数位于 `nav_bridge_x30/config/x30_params.yaml`。
 
 主要参数包括：
 
@@ -397,7 +397,7 @@ colcon test-result --verbose
 
 ### 8.1 按型号构建
 
-TANK、R750、Cyvet 和 D1 Max 由 `nav_bridge_core` 的通用节点加载。
+X30、TANK、R750、Cyvet 和 D1 Max 由 `nav_bridge_core` 的通用节点加载。
 只构建目标插件及其依赖时，将以下命令中的 `nav_bridge_d1_max` 替换为所需型号包。
 
 ```bash
@@ -407,16 +407,14 @@ colcon test --packages-select nav_bridge_d1_max
 ```
 
 同时安装原有 launch 入口时，把 `nav_bridge` 加入构建目标。
-`NAV_BRIDGE_BUILD_X30=OFF` 可在无需 X30 的部署中省去旧节点的编译。
 
 ```bash
-colcon build --packages-up-to nav_bridge_d1_max nav_bridge \
-  --cmake-args -DNAV_BRIDGE_BUILD_X30=OFF
+colcon build --packages-up-to nav_bridge_d1_max nav_bridge
 source install/setup.bash
 ros2 launch nav_bridge nav_bridge.launch.py robot_type:=d1_max
 ```
 
-只构建 X30 和 launch 入口可运行 `colcon build --packages-up-to nav_bridge`。
+只构建 X30 和 launch 入口可运行 `colcon build --packages-up-to nav_bridge_x30 nav_bridge`。
 X30 需要 `rviz_2d_overlay_msgs`。从旧布局升级时使用新的构建和安装目录。
 各插件的默认 YAML 位于对应 ROS 包的 `config/`，原有 `params_file:=...` 可继续传入。
 Cyvet 的依赖与 DDS 配置见 [CYVET.md](CYVET.md)。
@@ -492,10 +490,8 @@ SDK yaw 输入 `0.4`。换算比例不等于实际速度上限：实测前后约
 
 ### 8.3 按 YAML 启动
 
-编译完成后，统一 launch 从 `config/nav_bridge.yaml` 的 `robot_type` 选择
-可执行文件：`x30` 对应 `x30_nav_bridge_node`，`d1_max` 对应
-`d1_max_nav_bridge_node`。因此 YAML 选择的型号必须已经被编译；例如只构建
-D1 Max 后将 `robot_type` 设置为 `x30` 会因找不到 X30 可执行文件而启动失败。
+编译完成后，统一 launch 从 `config/nav_bridge.yaml` 的 `robot_type` 选择要加载的后端插件。
+请安装对应的型号包。X30 也可沿用 `ros2 run nav_bridge x30_nav_bridge_node`。
 
 ```bash
 source install/setup.bash
@@ -507,26 +503,13 @@ ros2 launch nav_bridge nav_bridge.launch.py
 
 ```text
 nav_bridge/
-├── CMakeLists.txt
-├── package.xml
-├── README.md
-├── config/
-│   └── x30_params.yaml                    # 默认运行参数
-├── launch/
-│   └── nav_bridge.launch.py               # 按 YAML 选择并启动 X30/D1 节点
-├── srv/
-├── include/nav_bridge/
-│   ├── action_executor.hpp                # 动作执行器接口，封装 stand/lie 业务流程
-│   ├── nav_bridge_base.hpp                # 桥接节点抽象基类与通用 ROS 接口定义
-│   ├── robot_state_store.hpp              # 机器人状态缓存与条件变量等待接口
-│   ├── udp_transport.hpp                  # UDP 传输封装接口
-│   ├── x30_nav_bridge.hpp                 # X30 桥接节点类定义
-│   └── x30_protocol.hpp                   # X30 协议常量、状态枚举、报文结构与工具函数
-└── src/
-    ├── action_executor.cpp                # 动作执行器实现
-    ├── x30_nav_bridge_node.cpp            # X30 ROS2 节点入口
-    ├── udp_transport.cpp                  # UDP 传输封装实现
-    └── x30_nav_bridge.cpp                 # X30 桥接节点主实现
+├── nav_bridge/          # launch、型号选择和兼容入口
+├── nav_bridge_core/     # RobotBackend 接口和通用节点
+├── nav_bridge_x30/      # X30 插件、UDP 协议、配置和测试
+├── nav_bridge_tank/
+├── nav_bridge_r750/
+├── nav_bridge_cyvet/
+└── nav_bridge_d1_max/
 ```
 
 ## 10. 实现特性
@@ -535,7 +518,7 @@ nav_bridge/
 
 - 状态等待已改为事件驱动，而不是显式轮询 sleep
 - 心跳与速度发送统一到同一个控制时基
-- heartbeat ownership 已并回 `X30NavBridge`，不再通过独立 session manager 管理
+- heartbeat ownership 已并回 `X30Backend`，不再通过独立 session manager 管理
 - 动作状态机从节点类中拆出，集中到 `ActionExecutor`
 - 控制预热与动作逻辑已收敛，不再保留冷热接管两套显式状态
 - `README` 以当前代码为准，不再描述已经删除或废弃的旧行为
