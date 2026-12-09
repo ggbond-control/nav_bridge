@@ -8,9 +8,10 @@
   <license>Apache License 2.0</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
-  <build_depend>pkg-config</build_depend>
-  <depend>libcurl-dev</depend>
-  <depend>libjsoncpp-dev</depend>
+  <depend>nav_bridge_core</depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
   <exec_depend>python3-yaml</exec_depend>
 
   <depend>rclcpp</depend>
@@ -27,7 +28,7 @@
 
   <test_depend>ament_cmake_gtest</test_depend>
   <test_depend>rclpy</test_depend>
-  <exec_depend>rmw_cyclonedds_cpp</exec_depend>
+  <test_depend>ament_cmake_test</test_depend>
   <test_depend>ament_lint_auto</test_depend>
   <test_depend>ament_lint_common</test_depend>
 

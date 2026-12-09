@@ -9,13 +9,13 @@ TANK 是本项目为新增四轮巡检车定义的平台标识。首期接入运
 `libcurl4-openssl-dev libjsoncpp-dev pkg-config`。
 
 ```bash
-colcon build --packages-select nav_bridge --cmake-args -DNAV_BRIDGE_BUILD_TANK=ON
+colcon build --packages-up-to nav_bridge_tank nav_bridge --cmake-args -DNAV_BRIDGE_BUILD_X30=OFF
 source install/setup.bash
 ros2 launch nav_bridge nav_bridge.launch.py robot_type:=tank
 ```
 
 默认地址为需求提供的 `49.235.44.225:10050`。部署前在
-`config/tank_params.yaml` 中设置实际地址，也可通过自定义 `params_file` 启动。
+`nav_bridge_tank/config/tank_params.yaml` 中设置实际地址，也可通过自定义 `params_file` 启动。
 直接运行时同样支持 ROS 参数：
 
 ```bash
@@ -24,7 +24,7 @@ ros2 run nav_bridge tank_nav_bridge_node --ros-args \
 ```
 
 所有参数在启动时应用，设为只读以避免运行中修改参数但后端未应用。
-修改 YAML/CLI 后重启生效。原有机器人仍使用各自构建选项与 launch 分支。
+修改 YAML/CLI 后重启生效。
 
 ## 参数
 
@@ -53,7 +53,7 @@ ros2 run nav_bridge tank_nav_bridge_node --ros-args \
 状态返回的 `state_initialized` 仅记录到诊断，不作为连接成功条件；实机可以在
 Idle 状态返回 `successed=true`、`state_initialized=false`。
 
-仓库提供 `config/tank_readonly_params.yaml`，可通过 launch 的 `params_file`
+仓库提供 `nav_bridge_tank/config/tank_readonly_params.yaml`，可通过 launch 的 `params_file`
 参数指定该文件绝对路径；此配置启动、重连和退出都不会发送控制请求。
 
 协议要求 `/robot/cmd/move` 至少约 3 Hz。实际达到的频率受 HTTP 延迟影响，

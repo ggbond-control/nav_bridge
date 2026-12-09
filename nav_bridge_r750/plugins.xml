@@ -1,0 +1,4 @@
+<library path="nav_bridge_r750_backend">
+  <class name="nav_bridge::R750Backend" type="nav_bridge::R750Backend"
+         base_class_type="nav_bridge::RobotBackend"/>
+</library>

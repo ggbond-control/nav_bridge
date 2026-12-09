@@ -27,23 +27,14 @@
 ## 架构与目录
 
 ```text
-现有 ROS 接口 → CyvetNavBridgeNode → CyvetBackend
-             → uniubi_motion_client → robotServer
+ROS 接口 → nav_bridge_core/nav_bridge_node → CyvetBackend
+         → uniubi_motion_client → robotServer
 ```
 
-`include/nav_bridge/robot_backend.hpp` 是通用后端接口；Cyvet 的头文件、实现、
-参数分别位于 `include/nav_bridge/cyvet`、`src/cyvet`、`config/cyvet_params.yaml`。
-统一入口仍为 `launch/nav_bridge.launch.py`，选择 `robot_type: cyvet`。
-宇泛消息和运动客户端固定在 `third_party/uniubi`，与 nav_bridge 构建到同一个工作区。
-不依赖独立的 `cyvet_adapter_ws`、`uniubi_network_ws`，不链接宇泛预编译运动库。
-
-`test/cyvet` 集中保存自动测试和手动实机检查。测试脚本不安装到运行包，
-不会由 launch 或构建自动执行实机动作。历史 validation、哈希清单、构建包装脚本
-及未使用的厂商示例已经移出源码交付；构建使用下面的标准 colcon 命令。
-
-保留 `third_party/uniubi/COLCON_IGNORE`，使常规 X30/D1 包发现不自动引入宇泛依赖。
-构建 Cyvet 时通过显式 `--base-paths` 发现两个依赖包。
-厂商 `LICENSE`、`NOTICE`、完整消息/IDL 定义及实际使用的 native DDS 观测读取器均保留。
+Cyvet 插件、参数和测试位于 `nav_bridge_cyvet/nav_bridge_cyvet`。
+宇泛消息、native DDS 观测读取器和运动客户端位于 `nav_bridge_cyvet/third_party/uniubi`。
+`colcon build --packages-up-to nav_bridge_cyvet` 会发现并构建这两个依赖包。
+统一入口仍为 `ros2 launch nav_bridge nav_bridge.launch.py robot_type:=cyvet`。
 
 ## 构建与启动
 
@@ -55,16 +46,9 @@
 ```bash
 source /opt/ros/jazzy/setup.bash
 sudo apt install ros-jazzy-rmw-cyclonedds-cpp ros-jazzy-cyclonedds
-colcon build --base-paths src/nav_bridge/third_party/uniubi/uniubi_robot_msgs/ros2 \
-  src/nav_bridge/third_party/uniubi/uniubi_motion_client \
-  --packages-select uniubi uniubi_motion_client \
-  --symlink-install --cmake-clean-cache --parallel-workers 2 \
-  --cmake-args -DBUILD_TESTING=OFF
-source install/local_setup.bash
-colcon build --base-paths src/nav_bridge --packages-select nav_bridge \
-  --symlink-install --cmake-clean-cache \
-  --cmake-args -DNAV_BRIDGE_BUILD_X30=OFF -DNAV_BRIDGE_BUILD_D1_MAX=OFF \
-  -DNAV_BRIDGE_BUILD_CYVET=ON -DBUILD_TESTING=OFF
+colcon build --packages-up-to nav_bridge_cyvet nav_bridge \
+  --symlink-install --parallel-workers 2 \
+  --cmake-args -DNAV_BRIDGE_BUILD_X30=OFF -DBUILD_TESTING=OFF
 source install/setup.bash
 ros2 launch nav_bridge nav_bridge.launch.py robot_type:=cyvet
 ```
@@ -343,7 +327,7 @@ queryMotionState 的 walking 返回值也不能独立证明实际姿态，现场
 
 ## 测试与验收
 
-| 文件（test/cyvet 下） | 用途 |
+| 文件（Cyvet 插件包的 test 下） | 用途 |
 |---|---|
 | integration.py | loopback 隔离域 174/175，协议、故障、抢权、缓存、模型切换及续租自动测试 |
 | test_motion_math.cpp | Walk epoch 和重新连接的里程计连续性 |
@@ -359,7 +343,7 @@ queryMotionState 的 walking 返回值也不能独立证明实际姿态，现场
 构建时把 BUILD_TESTING 改为 ON，再执行：
 
 ```bash
-colcon test --packages-select nav_bridge --ctest-args -R '^cyvet_' --output-on-failure
+colcon test --packages-select nav_bridge_cyvet --ctest-args -R '^cyvet_' --output-on-failure
 colcon test --packages-select uniubi_motion_client --ctest-args --output-on-failure
 colcon test-result --verbose
 ```
@@ -367,16 +351,16 @@ colcon test-result --verbose
 默认实机只读验证：
 
 ```bash
-python3 src/nav_bridge/nav_bridge/test/cyvet/read_only_smoke.py --launch \
-  --params src/nav_bridge/nav_bridge/config/cyvet_params.yaml
+python3 src/nav_bridge/nav_bridge_cyvet/nav_bridge_cyvet/test/read_only_smoke.py --launch \
+  --params src/nav_bridge/nav_bridge_cyvet/nav_bridge_cyvet/config/cyvet_params.yaml
 ```
 
 直接查机器人域时需要 ROS_DOMAIN_ID=42；业务测试沿用当前域。运动测试只在现场
 可接管、区域清空时显式执行。例如已启动桥接时：
 
 ```bash
-python3 src/nav_bridge/nav_bridge/test/cyvet/motion_smoke.py --stage profiles
-python3 src/nav_bridge/nav_bridge/test/cyvet/motion_smoke.py --stage axes --seconds 3 \
+python3 src/nav_bridge/nav_bridge_cyvet/nav_bridge_cyvet/test/motion_smoke.py --stage profiles
+python3 src/nav_bridge/nav_bridge_cyvet/nav_bridge_cyvet/test/motion_smoke.py --stage axes --seconds 3 \
   --lateral-speed 0.1 --yaw-speed 0.3
 ```
 
@@ -436,7 +420,7 @@ profiles 只检查零速 slow→fast→slow→fast、ready 默认恢复 slow、l
 
 ## 宇泛依赖维护与目录清理
 
-来源和固定 commits 保存在 `third_party/uniubi/versions.json`。官方资料包括
+来源和固定 commits 保存在 `nav_bridge_cyvet/third_party/uniubi/versions.json`。官方资料包括
 uniubi-docs、uniubi_ros2、uniubi_robot_msgs，mock 只作协议参考；Python SDK、
 视频音频、模型训练及机器人描述不进入当前运行依赖。
 

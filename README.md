@@ -395,70 +395,35 @@ colcon test --packages-select nav_bridge_core
 colcon test-result --verbose
 ```
 
-### 8.1 选择性编译 X30 与 D1 Max
+### 8.1 按型号构建
 
-两个机器人型号对应独立可执行文件，由 CMake 选项控制是否构建：
-
-| CMake 选项 | 默认值 | 构建产物 | 说明 |
-| --- | --- | --- | --- |
-| `NAV_BRIDGE_BUILD_X30` | `ON` | `x30_nav_bridge_node` | X30 UDP 桥接节点；构建时需要 `rviz_2d_overlay_msgs`。 |
-| `NAV_BRIDGE_BUILD_D1_MAX` | `OFF` | `d1_max_nav_bridge_node` | D1 Max RobotSDK 桥接节点。启用后才检查并链接 D1 SDK。 |
-
-默认构建仅包含 X30，适合未安装或不需要 D1 SDK 的开发机：
+TANK、R750、Cyvet 和 D1 Max 由 `nav_bridge_core` 的通用节点加载。
+只构建目标插件及其依赖时，将以下命令中的 `nav_bridge_d1_max` 替换为所需型号包。
 
 ```bash
-colcon build --packages-select nav_bridge --cmake-args -DCMAKE_BUILD_TYPE=Release -Wno-dev -DCMAKE_EXPORT_COMPILE_COMMANDS=1 --symlink-install
+colcon build --packages-up-to nav_bridge_d1_max
+source install/setup.bash
+colcon test --packages-select nav_bridge_d1_max
 ```
 
-仅构建 D1 Max：
+同时安装原有 launch 入口时，把 `nav_bridge` 加入构建目标。
+`NAV_BRIDGE_BUILD_X30=OFF` 可在无需 X30 的部署中省去旧节点的编译。
 
 ```bash
-colcon build --packages-select nav_bridge --cmake-clean-cache --symlink-install \
-  --cmake-args \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DNAV_BRIDGE_BUILD_X30=OFF \
-  -DNAV_BRIDGE_BUILD_D1_MAX=ON
+colcon build --packages-up-to nav_bridge_d1_max nav_bridge \
+  --cmake-args -DNAV_BRIDGE_BUILD_X30=OFF
+source install/setup.bash
+ros2 launch nav_bridge nav_bridge.launch.py robot_type:=d1_max
 ```
 
-同时构建两个型号：
+只构建 X30 和 launch 入口可运行 `colcon build --packages-up-to nav_bridge`。
+X30 需要 `rviz_2d_overlay_msgs`。从旧布局升级时使用新的构建和安装目录。
+各插件的默认 YAML 位于对应 ROS 包的 `config/`，原有 `params_file:=...` 可继续传入。
+Cyvet 的依赖与 DDS 配置见 [CYVET.md](CYVET.md)。
 
-```bash
-colcon build --packages-select nav_bridge --cmake-clean-cache --symlink-install \
-  --cmake-args \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DNAV_BRIDGE_BUILD_X30=ON \
-  -DNAV_BRIDGE_BUILD_D1_MAX=ON
-```
-
-仅构建 X30（显式指定，便于 CI 或部署脚本）：
-
-```bash
-colcon build --packages-select nav_bridge --cmake-clean-cache --symlink-install \
-  --cmake-args \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DNAV_BRIDGE_BUILD_X30=ON \
-  -DNAV_BRIDGE_BUILD_D1_MAX=OFF
-```
-
-D1 Max SDK 默认从仓库内的 `third_party/robot_sdk` 读取，不依赖
-`RobotSDK-0.2.1` 的本地路径。构建时会根据编译目标自动选择：
-
-- ARM64/aarch64：`third_party/robot_sdk/lib/aarch64/librobot_sdk.so.0.2.1`
-- x86_64：`third_party/robot_sdk/lib/x86_64/librobot_sdk.so.0.2.1`
-
-如 SDK 被放到其他已复制的目录，可通过 CMake 覆盖根目录：
-
-```bash
-colcon build --packages-select nav_bridge --cmake-clean-cache --symlink-install \
-  --cmake-args \
-  -DNAV_BRIDGE_BUILD_X30=OFF \
-  -DNAV_BRIDGE_BUILD_D1_MAX=ON \
-  -DD1_MAX_SDK_ROOT=/absolute/path/to/robot_sdk
-```
-
-切换任一 `NAV_BRIDGE_BUILD_*` 选项时必须重新配置 CMake；上述命令中的
-`--cmake-clean-cache` 会清除旧缓存。若省略它，历史配置可能导致未预期的
-可执行文件仍被保留或缺失。
+D1 Max SDK 随 `nav_bridge_d1_max/third_party/robot_sdk` 交付，构建时按目标
+架构选择 `lib/aarch64` 或 `lib/x86_64`。可通过 CMake 参数
+`-DD1_MAX_SDK_ROOT=/absolute/path/to/robot_sdk` 指定其他 SDK 目录。
 
 ### 8.2 D1 Max 姿态映射
 

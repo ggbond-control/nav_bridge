@@ -1,0 +1,4 @@
+<library path="nav_bridge_tank_backend">
+  <class name="nav_bridge::TankBackend" type="nav_bridge::TankBackend"
+         base_class_type="nav_bridge::RobotBackend"/>
+</library>

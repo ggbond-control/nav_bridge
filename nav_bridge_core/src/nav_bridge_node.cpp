@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <csignal>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -55,13 +56,16 @@ public:
     battery_pub_ = create_publisher<std_msgs::msg::UInt8>("/battery/level", 10);
     status_pub_ = create_publisher<std_msgs::msg::String>("~/backend_status", 10);
     fault_pub_ = create_publisher<std_msgs::msg::String>("/robot_fault", 10);
+    const bool serialize_callbacks = backend_->serializeRosCallbacks();
     velocity_sub_ = create_subscription<geometry_msgs::msg::Twist>(
-            "/cmd_vel", rclcpp::QoS(1), [this](geometry_msgs::msg::Twist::ConstSharedPtr msg) {
-        const auto result = backend_->move(msg->linear.x, msg->linear.y, msg->angular.z);
+      "/cmd_vel", rclcpp::QoS(backend_->velocityQueueDepth()),
+      [this](geometry_msgs::msg::Twist::ConstSharedPtr msg) {
+        const auto result = backend_->onVelocityCommand(
+          msg->linear.x, msg->linear.y, msg->angular.z);
         if (!result.success) {
           RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000, "%s", result.message.c_str());
         }
-            });
+      });
 
     const auto caps = backend_->capabilities();
     if (caps.imu) {
@@ -81,6 +85,11 @@ public:
           msg.orientation.y = data.qy;
           msg.orientation.z = data.qz;
           msg.orientation.w = data.qw;
+          if (data.qx * data.qx + data.qy * data.qy + data.qz * data.qz + data.qw * data.qw <
+          1e-6)
+          {
+            msg.orientation_covariance[0] = -1;
+          }
           imu_pub_->publish(msg);
             });
     }
@@ -110,6 +119,8 @@ public:
           msg.twist.twist.angular.x = data.wx;
           msg.twist.twist.angular.y = data.wy;
           msg.twist.twist.angular.z = data.wz;
+          msg.pose.covariance = data.pose_covariance;
+          msg.twist.covariance = data.twist_covariance;
           odom_pub_->publish(msg);
             });
     }
@@ -137,29 +148,40 @@ public:
     }
     backend_->setFaultCallback([this](const BackendFault & fault) {
         std_msgs::msg::String msg;
-        msg.data = fault.message;
+        msg.data = fault.published_message.empty() ? fault.message : fault.published_message;
+        if (fault.level >= 2) {
+          RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 2000, "%s", msg.data.c_str());
+        } else {
+          RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000, "%s", msg.data.c_str());
+        }
         fault_pub_->publish(msg);
         });
 
-    service_group_ = create_callback_group(rclcpp::CallbackGroupType::Reentrant);
+    if (!serialize_callbacks) {
+      service_group_ = create_callback_group(rclcpp::CallbackGroupType::Reentrant);
+    }
     addTrigger("stand", [this] {return backend_->stand();});
     addTrigger("ready", [this] {return backend_->stand();});
     addTrigger("lie", [this] {return backend_->lie();});
     addTrigger("soft_estop", [this] {return backend_->softEstop(true);});
     addTrigger("release_control", [this] {return backend_->releaseControl();});
-    addParameterService("set_gait", "gait", caps.gait, [this](int value) {
-        return backend_->setGait(value);
-                                                                                                          });
+    addParameterService("set_gait", "gait", caps.gait,
+      [this](int value) {return backend_->setGait(value);},
+      [this](const std::string & value) {return backend_->setGait(value);});
     addParameterService("set_speed", "speed", caps.speed, [this](int value) {
         return backend_->setSpeed(value);
                                                                                                               });
     addParameterService("set_body_height", "body_height", caps.body_height,
       [this](int value) {return backend_->setBodyHeight(value);});
     addParameterService("charge_command", "charge_command", caps.charge,
-      [this](int value) {return backend_->chargeCommand(value);});
+      [this](int value) {return backend_->chargeCommand(value);},
+      [this](const std::string & value) {return backend_->chargeCommand(value);});
 
-    status_timer_ = create_wall_timer(state_period, [this] {
-          publishState(backend_->state());
+    const auto poll_period = backend_->pollPeriod();
+    const auto period = poll_period ? *poll_period : state_period;
+    status_timer_ = create_wall_timer(period, [this, caps] {
+          backend_->poll();
+          publishState(backend_->state(), caps.publish_cached_battery);
           std_msgs::msg::String status;
           status.data = backend_->diagnostics();
           status_pub_->publish(status);
@@ -175,7 +197,7 @@ public:
   ~NavBridgeNode() override {backend_.reset();}
 
 private:
-  void publishState(const BackendState & state)
+  void publishState(const BackendState & state, bool publish_cached_battery)
   {
     std_msgs::msg::Int32 basic;
     basic.data = static_cast<int>(state.motion_state);
@@ -183,7 +205,7 @@ private:
     std_msgs::msg::Int32 gait;
     gait.data = state.mode;
     gait_pub_->publish(gait);
-    if (state.connected && state.battery_percent >= 0.0) {
+    if ((state.connected || publish_cached_battery) && state.battery_percent >= 0.0) {
       std_msgs::msg::UInt8 battery;
       battery.data = static_cast<uint8_t>(std::clamp(state.battery_percent, 0.0, 100.0));
       battery_pub_->publish(battery);
@@ -203,35 +225,39 @@ private:
 
   void addParameterService(
     const std::string & name, const std::string & parameter_name, bool supported,
-    std::function<BackendResult(int)> operation)
+    std::function<BackendResult(int)> operation,
+    std::function<BackendResult(const std::string &)> string_operation = {})
   {
     parameter_services_.push_back(create_service<rcl_interfaces::srv::SetParameters>("~/" + name,
-      [name, parameter_name, supported,
-      operation](rcl_interfaces::srv::SetParameters::Request::SharedPtr request,
-      rcl_interfaces::srv::SetParameters::Response::SharedPtr response) {
-        rcl_interfaces::msg::SetParametersResult result;
+      [this, name, parameter_name, supported, operation, string_operation](
+        rcl_interfaces::srv::SetParameters::Request::SharedPtr request,
+        rcl_interfaces::srv::SetParameters::Response::SharedPtr response) {
+        BackendResult result{false,
+          "Expected one integer parameter named '" + parameter_name + "'"};
         if (!supported) {
-          result.successful = false;
-          result.reason = "Operation '" + name + "' is unsupported by this backend";
-        } else if (request->parameters.size() != 1 ||
-        request->parameters.front().name != parameter_name ||
-        request->parameters.front().value.type !=
-        rcl_interfaces::msg::ParameterType::PARAMETER_INTEGER)
+          result.message = backend_->unsupportedOperation(name);
+        } else if (request->parameters.size() == 1 &&
+        request->parameters.front().name == parameter_name)
         {
-          result.reason = "Expected one integer parameter named '" + parameter_name + "'";
-        } else {
-          const auto value = request->parameters.front().value.integer_value;
-          if (value < std::numeric_limits<int>::min() ||
-          value > std::numeric_limits<int>::max())
+          const auto & value = request->parameters.front().value;
+          if (value.type == rcl_interfaces::msg::ParameterType::PARAMETER_INTEGER) {
+            if (value.integer_value < std::numeric_limits<int>::min() ||
+            value.integer_value > std::numeric_limits<int>::max())
+            {
+              result.message = "Integer parameter '" + parameter_name + "' is out of range";
+            } else {
+              result = operation(static_cast<int>(value.integer_value));
+            }
+          } else if (value.type == rcl_interfaces::msg::ParameterType::PARAMETER_STRING &&
+          string_operation)
           {
-            result.reason = "Integer parameter '" + parameter_name + "' is out of range";
-          } else {
-            const auto operation_result = operation(static_cast<int>(value));
-            result.successful = operation_result.success;
-            result.reason = operation_result.message;
+            result = string_operation(value.string_value);
           }
         }
-        response->results.assign(std::max<size_t>(1, request->parameters.size()), result);
+        rcl_interfaces::msg::SetParametersResult item;
+        item.successful = result.success;
+        item.reason = result.message;
+        response->results.assign(std::max<size_t>(1, request->parameters.size()), item);
             }, rclcpp::ServicesQoS(), service_group_));
   }
 
@@ -254,13 +280,26 @@ private:
 
 }  // namespace nav_bridge
 
+namespace
+{
+volatile std::sig_atomic_t shutdown_requested = 0;
+void signalHandler(int) {shutdown_requested = 1;}
+}  // namespace
+
 int main(int argc, char **argv)
 {
-  rclcpp::init(argc, argv);
+  rclcpp::init(argc, argv, rclcpp::InitOptions(), rclcpp::SignalHandlerOptions::None);
+  std::signal(SIGINT, signalHandler);
+  std::signal(SIGTERM, signalHandler);
   try {
     auto node = std::make_shared<nav_bridge::NavBridgeNode>();
     rclcpp::executors::MultiThreadedExecutor executor(rclcpp::ExecutorOptions(), 4);
     executor.add_node(node);
+    // Stop callbacks and tear down the backend while its ROS context is still valid.
+    auto shutdown_group = node->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+    auto shutdown_timer = node->create_wall_timer(std::chrono::milliseconds(20), [&executor] {
+          if (shutdown_requested) {executor.cancel();}
+      }, shutdown_group);
     executor.spin();
   } catch (const std::exception & error) {
     RCLCPP_ERROR(rclcpp::get_logger("nav_bridge_node"), "%s", error.what());

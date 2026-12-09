@@ -1,0 +1,4 @@
+<library path="nav_bridge_cyvet_backend">
+  <class name="nav_bridge::CyvetBackend" type="nav_bridge::CyvetBackend"
+         base_class_type="nav_bridge::RobotBackend"/>
+</library>

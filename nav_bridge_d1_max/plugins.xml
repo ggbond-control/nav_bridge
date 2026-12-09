@@ -1,0 +1,4 @@
+<library path="nav_bridge_d1_max_backend">
+  <class name="nav_bridge::D1MaxBackend" type="nav_bridge::D1MaxBackend"
+         base_class_type="nav_bridge::RobotBackend"/>
+</library>

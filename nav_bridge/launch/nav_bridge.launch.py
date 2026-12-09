@@ -16,24 +16,25 @@ def launch_node(context):
     with open(selector_file, encoding='utf-8') as stream:
         default_type = yaml.safe_load(stream).get('robot_type', 'x30')
     robot_type = LaunchConfiguration('robot_type').perform(context) or default_type
+    robot_type = 'd1_max' if robot_type == 'd1m' else robot_type
+    plugins = {
+        'tank': 'nav_bridge::TankBackend',
+        'r750': 'nav_bridge::R750Backend',
+        'cyvet': 'nav_bridge::CyvetBackend',
+        'd1_max': 'nav_bridge::D1MaxBackend',
+    }
     if robot_type == 'x30':
+        package = 'nav_bridge'
         executable = 'x30_nav_bridge_node'
-        params_file = os.path.join(pkg_dir, 'config', 'x30_params.yaml')
-    elif robot_type in ('d1m', 'd1_max'):
-        executable = 'd1_max_nav_bridge_node'
-        params_file = os.path.join(pkg_dir, 'config', 'd1_max_params.yaml')
-    elif robot_type == 'cyvet':
-        executable = 'cyvet_nav_bridge_node'
-        params_file = os.path.join(pkg_dir, 'config', 'cyvet_params.yaml')
-    elif robot_type == 'tank':
-        executable = 'tank_nav_bridge_node'
-        params_file = os.path.join(pkg_dir, 'config', 'tank_params.yaml')
-    elif robot_type == 'r750':
-        executable = 'r750_nav_bridge_node'
-        params_file = os.path.join(pkg_dir, 'config', 'r750_params.yaml')
+        model_share = pkg_dir
+    elif robot_type in plugins:
+        model_share = get_package_share_directory(f'nav_bridge_{robot_type}')
+        package = 'nav_bridge_core'
+        executable = 'nav_bridge_node'
     else:
         raise RuntimeError(f'Unsupported robot_type: {robot_type}')
 
+    params_file = os.path.join(model_share, 'config', f'{robot_type}_params.yaml')
     params_override = LaunchConfiguration('params_file').perform(context)
     if params_override:
         params_file = params_override
@@ -44,14 +45,18 @@ def launch_node(context):
         if cyclone_file:
             environment['CYCLONEDDS_URI'] = 'file://' + os.path.abspath(cyclone_file)
         elif not os.environ.get('CYCLONEDDS_URI'):
-            cyclone_file = os.path.join(pkg_dir, 'config', 'cyvet_cyclonedds.xml')
+            cyclone_file = os.path.join(model_share, 'config', 'cyvet_cyclonedds.xml')
             environment['CYCLONEDDS_URI'] = 'file://' + os.path.abspath(cyclone_file)
+    parameters = [params_file]
+    if robot_type in plugins:
+        # Older params_file overrides predate backend_plugin.
+        parameters.append({'backend_plugin': plugins[robot_type]})
     nav_bridge_node = Node(
-        package='nav_bridge',
+        package=package,
         executable=executable,
         name='nav_bridge_node',
         output='screen',
-        parameters=[params_file],
+        parameters=parameters,
         emulate_tty=True,
         additional_env=environment,
     )

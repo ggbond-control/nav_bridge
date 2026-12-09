@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+"""Forward a legacy ros2 run executable to its installed replacement."""
+
+import os
+from pathlib import Path
+import sys
+
+from ament_index_python.packages import get_package_prefix
+
+
+def main():
+    """Replace the launcher process so ROS signals reach the selected executable."""
+    model_package = '@model_package@'
+    model_prefix = Path(get_package_prefix(model_package))
+    plugin = '@plugin_class@'
+    if plugin:
+        core_prefix = Path(get_package_prefix('nav_bridge_core'))
+        executable = core_prefix / 'lib/nav_bridge_core/nav_bridge_node'
+        defaults = [
+            '--ros-args', '-r', '__node:=@legacy_node_name@',
+            '-p', f'backend_plugin:={plugin}', '--',
+        ]
+    else:
+        executable = model_prefix / 'lib' / model_package / '@legacy_executable@'
+        defaults = []
+    os.execv(executable, [str(executable), *defaults, *sys.argv[1:]])
+
+
+if __name__ == '__main__':
+    main()

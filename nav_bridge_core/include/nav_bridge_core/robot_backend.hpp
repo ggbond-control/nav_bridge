@@ -1,9 +1,12 @@
 #ifndef NAV_BRIDGE_CORE__ROBOT_BACKEND_HPP_
 #define NAV_BRIDGE_CORE__ROBOT_BACKEND_HPP_
 
+#include <array>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -55,6 +58,8 @@ struct BackendOdometry
   double vx{0.0}, vy{0.0}, vz{0.0};
   double wx{0.0}, wy{0.0}, wz{0.0};
   uint64_t timestamp_ns{0};
+  std::array<double, 36> pose_covariance{};
+  std::array<double, 36> twist_covariance{};
 };
 
 struct BackendJointState
@@ -70,6 +75,7 @@ struct BackendFault
   int code{0};
   int level{0};
   std::string message;
+  std::string published_message{};
 };
 
 struct BackendCapabilities
@@ -82,6 +88,7 @@ struct BackendCapabilities
   bool odometry{false};
   bool joints{false};
   bool raw_velocity{false};
+  bool publish_cached_battery{false};
 };
 
 class RobotBackend {
@@ -98,8 +105,32 @@ public:
 
     // Declare backend-specific parameters here. Callbacks are registered before connect().
   virtual void configure(rclcpp::Node &) {}
+  // Backends with a periodic control loop may run it before state publication.
+  virtual std::optional<std::chrono::milliseconds> pollPeriod() const {return std::nullopt;}
+  virtual void poll() {}
+  virtual BackendResult onVelocityCommand(double vx, double vy, double vyaw)
+  {
+    return move(vx, vy, vyaw);
+  }
+
+  // Keep services, velocity commands, and periodic control in the default group
+  // when the backend needs them to run in sequence.
+  virtual size_t velocityQueueDepth() const {return 1;}
+  virtual bool serializeRosCallbacks() const {return false;}
   virtual BackendCapabilities capabilities() const {return {};}
   virtual std::string diagnostics() const {return {};}
+  virtual std::string unsupportedOperation(const std::string & name) const
+  {
+    return "Operation '" + name + "' is unsupported by this backend";
+  }
+  virtual BackendResult setGait(const std::string &)
+  {
+    return {false, "Expected an integer gait"};
+  }
+  virtual BackendResult chargeCommand(const std::string &)
+  {
+    return {false, "Expected an integer charge_command"};
+  }
   virtual BackendResult setGait(int) {return {false, "Gait is unsupported by this backend"};}
   virtual BackendResult setBodyHeight(int32_t)
   {
