@@ -1,4 +1,4 @@
-"""Unified nav_bridge launch; robot_type is selected in config/nav_bridge.yaml."""
+"""Launch the backend selected in config/nav_bridge.yaml or by robot_type."""
 
 import os
 
@@ -11,27 +11,20 @@ import yaml
 
 
 def launch_node(context):
+    """Resolve the selected model's installed configuration and launch the core node."""
     pkg_dir = get_package_share_directory('nav_bridge')
     selector_file = os.path.join(pkg_dir, 'config', 'nav_bridge.yaml')
     with open(selector_file, encoding='utf-8') as stream:
         default_type = yaml.safe_load(stream).get('robot_type', 'x30')
     robot_type = LaunchConfiguration('robot_type').perform(context) or default_type
     robot_type = 'd1_max' if robot_type == 'd1m' else robot_type
-    plugins = {
-        'x30': 'nav_bridge::X30Backend',
-        'tank': 'nav_bridge::TankBackend',
-        'r750': 'nav_bridge::R750Backend',
-        'cyvet': 'nav_bridge::CyvetBackend',
-        'd1_max': 'nav_bridge::D1MaxBackend',
-    }
-    if robot_type not in plugins:
-        raise RuntimeError(f'Unsupported robot_type: {robot_type}')
     model_share = get_package_share_directory(f'nav_bridge_{robot_type}')
 
-    params_file = os.path.join(model_share, 'config', f'{robot_type}_params.yaml')
+    default_params = os.path.join(model_share, 'config', f'{robot_type}_params.yaml')
+    with open(default_params, encoding='utf-8') as stream:
+        plugin = yaml.safe_load(stream)['nav_bridge_node']['ros__parameters']['backend_plugin']
     params_override = LaunchConfiguration('params_file').perform(context)
-    if params_override:
-        params_file = params_override
+    params_file = params_override or default_params
     environment = {}
     if robot_type == 'cyvet':
         cyclone_file = LaunchConfiguration('cyclonedds_config').perform(context)
@@ -42,7 +35,7 @@ def launch_node(context):
             cyclone_file = os.path.join(model_share, 'config', 'cyvet_cyclonedds.xml')
             environment['CYCLONEDDS_URI'] = 'file://' + os.path.abspath(cyclone_file)
     # Older params_file overrides predate backend_plugin.
-    parameters = [params_file, {'backend_plugin': plugins[robot_type]}]
+    parameters = [params_file, {'backend_plugin': plugin}]
     nav_bridge_node = Node(
         package='nav_bridge_core',
         executable='nav_bridge_node',
@@ -57,6 +50,7 @@ def launch_node(context):
 
 
 def generate_launch_description():
+    """Declare the model, parameter file, and Cyvet DDS overrides."""
     return LaunchDescription([
         DeclareLaunchArgument('robot_type', default_value=''),
         DeclareLaunchArgument('params_file', default_value=''),

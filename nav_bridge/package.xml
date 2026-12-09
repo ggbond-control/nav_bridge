@@ -3,12 +3,12 @@
 <package format="3">
   <name>nav_bridge</name>
   <version>0.1.0</version>
-  <description>Launch and compatibility entry points for the nav_bridge ROS 2 chassis plugins.</description>
+  <description>Unified launch entry point for the nav_bridge ROS 2 chassis plugins.</description>
   <maintainer email="chen@example.com">Chen</maintainer>
   <license>Apache License 2.0</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
-  <depend>nav_bridge_core</depend>
+  <exec_depend>nav_bridge_core</exec_depend>
   <exec_depend>ament_index_python</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>

@@ -383,9 +383,29 @@ ros2 service call /nav_bridge_node/set_body_height rcl_interfaces/srv/SetParamet
 
 ## 8. 编译与运行
 
-仓库内的 `nav_bridge/` 和 `nav_bridge_core/` 是同级 ROS 2 包。已有型号的构建选项和
-`ros2 launch nav_bridge nav_bridge.launch.py` 入口继续由 `nav_bridge` 提供。
+仓库包含启动入口 `nav_bridge`、通用节点 `nav_bridge_core` 和各型号的独立插件包。
+以下命令在包含 `src/` 的 ROS 2 工作区根目录执行。
 从旧目录布局升级时，使用新的 colcon 构建目录，避免复用指向旧源码路径的 CMake 缓存。
+
+全量构建（含 Cyvet）先用 rosdep 安装依赖：
+
+```bash
+source /opt/ros/jazzy/setup.bash
+rosdep install --from-paths src --ignore-src -r -y
+colcon build --cmake-args -DPython3_EXECUTABLE=/usr/bin/python3
+colcon test
+colcon test-result --all
+```
+
+不安装 CycloneDDS 时，可跳过 Cyvet 插件和它的运动客户端。安装其余依赖时使用
+相同的 rosdep 命令并追加 `--skip-keys "cyclonedds rmw_cyclonedds_cpp"`。
+
+```bash
+colcon build --packages-skip nav_bridge_cyvet uniubi_motion_client \
+  --cmake-args -DPython3_EXECUTABLE=/usr/bin/python3
+colcon test --packages-skip nav_bridge_cyvet uniubi_motion_client
+colcon test-result --all
+```
 
 可单独编译和验收通用插件节点：
 
@@ -398,7 +418,8 @@ colcon test-result --verbose
 ### 8.1 按型号构建
 
 X30、TANK、R750、Cyvet 和 D1 Max 由 `nav_bridge_core` 的通用节点加载。
-只构建目标插件及其依赖时，将以下命令中的 `nav_bridge_d1_max` 替换为所需型号包。
+将以下命令中的 `nav_bridge_d1_max` 替换为所需型号包即可按型号构建。
+除 Cyvet 外，各型号均可在未安装 CycloneDDS 的环境中构建。
 
 ```bash
 colcon build --packages-up-to nav_bridge_d1_max
@@ -416,7 +437,8 @@ ros2 launch nav_bridge nav_bridge.launch.py robot_type:=d1_max
 
 只构建 X30 和 launch 入口可运行 `colcon build --packages-up-to nav_bridge_x30 nav_bridge`。
 X30 需要 `rviz_2d_overlay_msgs`。从旧布局升级时使用新的构建和安装目录。
-各插件的默认 YAML 位于对应 ROS 包的 `config/`，原有 `params_file:=...` 可继续传入。
+统一入口按 `robot_type` 查找对应包的 `config/<model>_params.yaml`，从其中读取插件名。
+原有 `params_file:=...` 可继续传入，包括未声明 `backend_plugin` 的旧 YAML。
 Cyvet 的依赖与 DDS 配置见 [CYVET.md](CYVET.md)。
 
 D1 Max SDK 随 `nav_bridge_d1_max/third_party/robot_sdk` 交付，构建时按目标
@@ -491,7 +513,7 @@ SDK yaw 输入 `0.4`。换算比例不等于实际速度上限：实测前后约
 ### 8.3 按 YAML 启动
 
 编译完成后，统一 launch 从 `config/nav_bridge.yaml` 的 `robot_type` 选择要加载的后端插件。
-请安装对应的型号包。X30 也可沿用 `ros2 run nav_bridge x30_nav_bridge_node`。
+请安装对应的型号插件包。各型号的默认参数由插件包安装，可用 `params_file` 指定自定义 YAML。
 
 ```bash
 source install/setup.bash
@@ -503,7 +525,7 @@ ros2 launch nav_bridge nav_bridge.launch.py
 
 ```text
 nav_bridge/
-├── nav_bridge/          # launch、型号选择和兼容入口
+├── nav_bridge/          # 统一 launch 和默认型号选择
 ├── nav_bridge_core/     # RobotBackend 接口和通用节点
 ├── nav_bridge_x30/      # X30 插件、UDP 协议、配置和测试
 ├── nav_bridge_tank/

@@ -19,7 +19,8 @@ ros2 launch nav_bridge nav_bridge.launch.py robot_type:=tank
 直接运行时同样支持 ROS 参数：
 
 ```bash
-ros2 run nav_bridge tank_nav_bridge_node --ros-args \
+ros2 run nav_bridge_core nav_bridge_node --ros-args \
+  --params-file "$(ros2 pkg prefix --share nav_bridge_tank)/config/tank_params.yaml" \
   -p host_ip:=192.168.1.20 -p host_port:=10050 -p cmd_vel_rate_hz:=10.0
 ```
 

@@ -183,12 +183,6 @@ def nonzero_since(mock, since=0.0):
 def main():
     os.environ['ROS_DOMAIN_ID'] = '231'
     os.environ['ROS_LOCALHOST_ONLY'] = '1'
-    os.environ['RMW_IMPLEMENTATION'] = 'rmw_cyclonedds_cpp'
-    os.environ['CYCLONEDDS_URI'] = (
-        '<CycloneDDS><Domain Id="any"><General>'
-        '<Interfaces><NetworkInterface name="lo"/></Interfaces>'
-        '<AllowMulticast>false</AllowMulticast></General></Domain></CycloneDDS>'
-    )
 
     parser = argparse.ArgumentParser()
     parser.add_argument('--executable', required=True)

@@ -25,8 +25,8 @@ D1 bringup 的充电服务等待为 180 秒，覆盖蓝牙连接 90 秒、充电
 本地验证：
 
 ```bash
-cmake --build /home/jazzy/drive_ws/build/nav_bridge --target d1_max_nav_bridge_node d1_max_undock_test --parallel 2
-ctest --test-dir /home/jazzy/drive_ws/build/nav_bridge -R '^d1_max_undock_test$' --output-on-failure
+colcon build --packages-up-to nav_bridge_d1_max
+ctest --test-dir build/nav_bridge_d1_max -R '^d1_max_undock_test$' --output-on-failure
 ```
 
 测试使用 SDK 命令替身，执行真实 backend 的入口、状态回调和等待逻辑，不连接真实机器人。
