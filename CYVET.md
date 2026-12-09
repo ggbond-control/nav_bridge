@@ -367,16 +367,16 @@ colcon test-result --verbose
 默认实机只读验证：
 
 ```bash
-python3 src/nav_bridge/test/cyvet/read_only_smoke.py --launch \
-  --params src/nav_bridge/config/cyvet_params.yaml
+python3 src/nav_bridge/nav_bridge/test/cyvet/read_only_smoke.py --launch \
+  --params src/nav_bridge/nav_bridge/config/cyvet_params.yaml
 ```
 
 直接查机器人域时需要 ROS_DOMAIN_ID=42；业务测试沿用当前域。运动测试只在现场
 可接管、区域清空时显式执行。例如已启动桥接时：
 
 ```bash
-python3 src/nav_bridge/test/cyvet/motion_smoke.py --stage profiles
-python3 src/nav_bridge/test/cyvet/motion_smoke.py --stage axes --seconds 3 \
+python3 src/nav_bridge/nav_bridge/test/cyvet/motion_smoke.py --stage profiles
+python3 src/nav_bridge/nav_bridge/test/cyvet/motion_smoke.py --stage axes --seconds 3 \
   --lateral-speed 0.1 --yaw-speed 0.3
 ```
 

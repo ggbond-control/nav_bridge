@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Passively display D1 RobotState UDP reports received by the current SDK client.
+"""
+Passively display D1 RobotState UDP reports received by the current SDK client.
 
 No SDK connection or control commands. Requires root for AF_PACKET capture.
 """
@@ -22,12 +23,19 @@ def main():
     with socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0800)) as capture:
         capture.bind((args.interface, 0))
         capture.settimeout(1)
-        print('Passive monitor; charging_pile_connected reads data.charging_pile.connect. Ctrl+C to stop.', flush=True)
+        print(
+            'Passive monitor; charging_pile_connected reads data.charging_pile.connect. Ctrl+C to '
+            'stop.',
+            flush=True,
+        )
         while args.samples <= 0 or count < args.samples:
             now = time.monotonic()
             if now - last_report >= 5 and now - last_warning >= 5:
-                print(f'{datetime.now().astimezone().isoformat(timespec="seconds")} '
-                      'charging_pile_connected=UNKNOWN (no fresh RobotState for 5 seconds)', flush=True)
+                print(
+                    f'{datetime.now().astimezone().isoformat(timespec="seconds")} '
+                    'charging_pile_connected=UNKNOWN (no fresh RobotState for 5 seconds)',
+                    flush=True,
+                )
                 last_warning = now
             try:
                 frame = capture.recv(65535)
@@ -41,10 +49,10 @@ def main():
             header = (packet[0] & 15) * 4
             if len(packet) < header + 8:
                 continue
-            source, destination, length, _ = struct.unpack('!HHHH', packet[header:header + 8])
+            source, destination, length, _ = struct.unpack('!HHHH', packet[header: header + 8])
             if source != 8082:
                 continue
-            payload = packet[header + 8:header + length]
+            payload = packet[header + 8: header + length]
             if not payload.startswith(b'ZSKJ'):
                 continue
             try:

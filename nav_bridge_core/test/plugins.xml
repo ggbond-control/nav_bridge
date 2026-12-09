@@ -1,0 +1,5 @@
+<library path="nav_bridge_core_mock_backend">
+  <class name="nav_bridge_core/MockBackend" type="nav_bridge::MockBackend" base_class_type="nav_bridge::RobotBackend">
+    <description>Minimal backend for verifying plugin loading and generic topic/service behavior.</description>
+  </class>
+</library>

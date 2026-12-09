@@ -383,6 +383,18 @@ ros2 service call /nav_bridge_node/set_body_height rcl_interfaces/srv/SetParamet
 
 ## 8. 编译与运行
 
+仓库内的 `nav_bridge/` 和 `nav_bridge_core/` 是同级 ROS 2 包。已有型号的构建选项和
+`ros2 launch nav_bridge nav_bridge.launch.py` 入口继续由 `nav_bridge` 提供。
+从旧目录布局升级时，使用新的 colcon 构建目录，避免复用指向旧源码路径的 CMake 缓存。
+
+可单独编译和验收通用插件节点：
+
+```bash
+colcon build --packages-select nav_bridge_core
+colcon test --packages-select nav_bridge_core
+colcon test-result --verbose
+```
+
 ### 8.1 选择性编译 X30 与 D1 Max
 
 两个机器人型号对应独立可执行文件，由 CMake 选项控制是否构建：
