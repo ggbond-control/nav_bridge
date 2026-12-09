@@ -21,7 +21,6 @@ pluginlib_export_plugin_description_file(nav_bridge_core plugins.xml)
 install(TARGETS ${PROJECT_NAME}_backend LIBRARY DESTINATION lib)
 install(DIRECTORY include/ DESTINATION include)
 install(DIRECTORY config test DESTINATION share/${PROJECT_NAME})
-install(FILES ../TANK.md DESTINATION share/${PROJECT_NAME})
 
 if(BUILD_TESTING)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
