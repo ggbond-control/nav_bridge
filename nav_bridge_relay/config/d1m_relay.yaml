@@ -1,0 +1,18 @@
+nav_bridge_relay_node:
+  ros__parameters:
+    backend_plugin: nav_bridge_relay::CdrTcpInput
+    remote_host: 192.168.168.100
+    remote_port: 18888
+    reconnect_interval_ms: 1000
+    connect_timeout_ms: 2000
+    topic_ids: [0, 1]
+    topics.id_0.remote_topic: /imu_shm_publisher/imu_central
+    topics.id_0.local_topic: /imu_shm_publisher/imu_central
+    topics.id_0.msg_type: sensor_msgs/msg/Imu
+    topics.id_0.qos: sensor_data
+    topics.id_0.max_queue: 5
+    topics.id_1.remote_topic: /lidar/airy
+    topics.id_1.local_topic: /lidar/airy
+    topics.id_1.msg_type: sensor_msgs/msg/PointCloud2
+    topics.id_1.qos: sensor_data
+    topics.id_1.max_queue: 1

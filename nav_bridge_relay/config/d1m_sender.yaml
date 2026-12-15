@@ -1,0 +1,13 @@
+cdr_tcp_sender:
+  ros__parameters:
+    listen_host: 0.0.0.0
+    listen_port: 18888
+    topic_ids: [0, 1]
+    topics.id_0.remote_topic: /imu_shm_publisher/imu_central
+    topics.id_0.msg_type: sensor_msgs/msg/Imu
+    topics.id_0.qos: sensor_data
+    topics.id_0.max_queue: 5
+    topics.id_1.remote_topic: /lidar/airy
+    topics.id_1.msg_type: sensor_msgs/msg/PointCloud2
+    topics.id_1.qos: sensor_data
+    topics.id_1.max_queue: 1

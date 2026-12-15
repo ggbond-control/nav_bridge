@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>nav_bridge_relay</name>
+  <version>0.1.0</version>
+  <description>TCP relay for serialized ROS 2 topic messages.</description>
+  <maintainer email="chen@example.com">Chen</maintainer>
+  <license>Apache-2.0</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>rclcpp</depend>
+  <depend>pluginlib</depend>
+  <depend>launch</depend>
+  <depend>launch_ros</depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <test_depend>ament_cmake_test</test_depend>
+  <test_depend>rclpy</test_depend>
+  <test_depend>sensor_msgs</test_depend>
+  <test_depend>std_msgs</test_depend>
+  <export>
+    <nav_bridge_relay plugin="${prefix}/plugins.xml"/>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

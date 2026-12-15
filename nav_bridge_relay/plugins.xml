@@ -1,0 +1,7 @@
+<library path="nav_bridge_relay_cdr_tcp_input">
+  <class name="nav_bridge_relay::CdrTcpInput"
+    type="nav_bridge_relay::CdrTcpInput"
+    base_class_type="nav_bridge_relay::RelayInputBackend">
+    <description>TCP input backend carrying serialized CDR ROS messages.</description>
+  </class>
+</library>
