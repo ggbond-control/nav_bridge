@@ -1,9 +1,11 @@
 #ifndef NAV_BRIDGE_RELAY__TCP_UTILS_HPP_
 #define NAV_BRIDGE_RELAY__TCP_UTILS_HPP_
 
+#include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <unistd.h>
 #include <atomic>
 #include <cerrno>
@@ -21,33 +23,49 @@ inline bool configureSocket(int fd)
 }
 
 // Nonblocking I/O keeps shutdown bounded, including partial headers and stalled peers.
-inline bool transfer(
-  int fd, uint8_t * bytes, size_t size, bool sending, const std::atomic<bool> & running)
+inline bool waitForSocket(int fd, short events)
 {
-  auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-  size_t offset = 0;
-  while (running && offset < size) {
-    pollfd descriptor{fd, static_cast<short>(sending ? POLLOUT : POLLIN), 0};
-    const int ready = poll(&descriptor, 1, 100);
-    if (ready < 0 && errno != EINTR) {
+  pollfd descriptor{fd, events, 0};
+  return poll(&descriptor, 1, 100) >= 0 || errno == EINTR;
+}
+
+inline bool sendBuffers(
+  int fd, iovec * buffers, size_t buffer_count, const std::atomic<bool> & running)
+{
+  using Clock = std::chrono::steady_clock;
+  Clock::time_point deadline{};
+  msghdr message{};
+  message.msg_iov = buffers;
+  message.msg_iovlen = buffer_count;
+  while (running && message.msg_iovlen > 0) {
+    const auto count = sendmsg(fd, &message, MSG_NOSIGNAL | MSG_DONTWAIT);
+    if (count > 0) {
+      size_t sent = static_cast<size_t>(count);
+      while (message.msg_iovlen > 0 && sent >= message.msg_iov->iov_len) {
+        sent -= message.msg_iov->iov_len;
+        ++message.msg_iov;
+        --message.msg_iovlen;
+      }
+      if (sent > 0) {
+        auto & remaining = *message.msg_iov;
+        remaining.iov_base = static_cast<uint8_t *>(remaining.iov_base) + sent;
+        remaining.iov_len -= sent;
+      }
+      deadline = {};
+      continue;
+    }
+    const int error = errno;
+    if (count == 0 || (error != EAGAIN && error != EWOULDBLOCK && error != EINTR)) {
       return false;
     }
-    if (ready > 0) {
-      const auto count = sending ?
-        send(fd, bytes + offset, size - offset, MSG_NOSIGNAL) :
-        recv(fd, bytes + offset, size - offset, 0);
-      if (count > 0) {
-        offset += static_cast<size_t>(count);
-        deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
-      } else if (count == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
-        return false;
-      }
+    if (deadline == Clock::time_point{}) {
+      deadline = Clock::now() + std::chrono::seconds(1);
     }
-    if (sending && std::chrono::steady_clock::now() >= deadline) {
+    if ((error != EINTR && !waitForSocket(fd, POLLOUT)) || Clock::now() >= deadline) {
       return false;
     }
   }
-  return running && offset == size;
+  return running && message.msg_iovlen == 0;
 }
 }  // namespace nav_bridge_relay
 #endif  // NAV_BRIDGE_RELAY__TCP_UTILS_HPP_

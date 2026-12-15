@@ -1,10 +1,10 @@
-#include <fcntl.h>
 #include <netdb.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstring>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
@@ -35,6 +35,17 @@ public:
   }
 
   void start(FrameCallback callback) override
+  {
+    startView([callback = std::move(callback)](const RelayFrameView & view) {
+      RelayFrame frame;
+      frame.topic_id = view.topic_id;
+      frame.encoding = view.encoding;
+      frame.payload.assign(view.data, view.data + view.size);
+      callback(std::move(frame));
+    });
+  }
+
+  void startView(FrameViewCallback callback) override
   {
     stop();
     callback_ = std::move(callback);
@@ -74,6 +85,8 @@ private:
         close(fd);
         continue;
       }
+      const int receive_size = 1024 * 1024;
+      setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &receive_size, sizeof(receive_size));
       int status = connect(fd, address->ai_addr, address->ai_addrlen);
       if (status < 0 && errno == EINPROGRESS) {
         const auto deadline = std::chrono::steady_clock::now() +
@@ -101,33 +114,66 @@ private:
     return result;
   }
 
+  void receiveFrames(int fd)
+  {
+    size_t read_pos = 0;
+    size_t write_pos = 0;
+    while (running_) {
+      const size_t unread = write_pos - read_pos;
+      size_t frame_size = kWireHeaderSize;
+      if (unread >= kWireHeaderSize) {
+        const auto * frame_data = receive_buffer_.data() + read_pos;
+        WireHeader header;
+        if (!decodeHeader(frame_data, kWireHeaderSize, header)) {
+          return;
+        }
+        frame_size += header.payload_len;
+        if (unread >= frame_size) {
+          try {
+            callback_({header.topic_id, header.encoding,
+              frame_data + kWireHeaderSize, header.payload_len});
+          } catch (const std::exception & error) {
+            RCLCPP_ERROR(rclcpp::get_logger("cdr_tcp_input"), "Frame callback failed: %s", error.what());
+          }
+          read_pos += frame_size;
+          if (read_pos == write_pos) {
+            read_pos = write_pos = 0;
+          }
+          continue;
+        }
+      }
+
+      if (read_pos > 0 && frame_size > receive_buffer_.size() - read_pos) {
+        std::memmove(receive_buffer_.data(), receive_buffer_.data() + read_pos, unread);
+        read_pos = 0;
+        write_pos = unread;
+      }
+      if (frame_size > receive_buffer_.size()) {
+        receive_buffer_.resize(frame_size);
+      }
+      const auto count = recv(
+        fd, receive_buffer_.data() + write_pos, receive_buffer_.size() - write_pos, 0);
+      if (count > 0) {
+        write_pos += static_cast<size_t>(count);
+      } else if (count == 0) {
+        return;
+      } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+        if (!waitForSocket(fd, POLLIN)) {
+          return;
+        }
+      } else if (errno != EINTR) {
+        return;
+      }
+    }
+  }
+
   void run()
   {
     while (running_) {
       const int fd = connectSocket();
       if (fd >= 0) {
         connected_ = true;
-        while (running_) {
-          std::array<uint8_t, kWireHeaderSize> bytes{};
-          WireHeader header;
-          if (!transfer(fd, bytes.data(), bytes.size(), false, running_) ||
-            !decodeHeader(bytes.data(), bytes.size(), header))
-          {
-            break;
-          }
-          RelayFrame frame;
-          frame.topic_id = header.topic_id;
-          frame.encoding = header.encoding;
-          frame.payload.resize(header.payload_len);
-          if (!transfer(fd, frame.payload.data(), frame.payload.size(), false, running_)) {
-            break;
-          }
-          try {
-            callback_(std::move(frame));
-          } catch (const std::exception & error) {
-            RCLCPP_ERROR(rclcpp::get_logger("cdr_tcp_input"), "Frame callback failed: %s", error.what());
-          }
-        }
+        receiveFrames(fd);
         connected_ = false;
         close(fd);
       }
@@ -142,8 +188,9 @@ private:
   int64_t timeout_ms_{2000};
   std::atomic<bool> running_{false};
   std::atomic<bool> connected_{false};
+  std::vector<uint8_t> receive_buffer_ = std::vector<uint8_t>(256 * 1024);
   std::thread worker_;
-  FrameCallback callback_;
+  FrameViewCallback callback_;
   std::mutex mutex_;
   std::condition_variable wake_;
 };

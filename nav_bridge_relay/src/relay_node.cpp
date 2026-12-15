@@ -1,8 +1,8 @@
-#include <algorithm>
+#include <cstring>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <unordered_map>
-#include <utility>
 #include <vector>
 
 #include "nav_bridge_relay/relay_input_backend.hpp"
@@ -29,7 +29,7 @@ public:
       "backend_plugin", "nav_bridge_relay::CdrTcpInput");
     backend_ = loader_.createSharedInstance(plugin);
     backend_->configure(*this, topics);
-    backend_->start([this](RelayFrame frame) {publishFrame(std::move(frame));});
+    backend_->startView([this](const RelayFrameView & frame) {publishFrame(frame);});
   }
 
   ~RelayNode() override
@@ -40,7 +40,7 @@ public:
   }
 
 private:
-  void publishFrame(RelayFrame frame)
+  void publishFrame(const RelayFrameView & frame)
   {
     if (frame.encoding != kCdrEncoding) {
       RCLCPP_WARN(get_logger(), "Ignoring unsupported encoding %u", static_cast<unsigned int>(frame.encoding));
@@ -51,18 +51,23 @@ private:
       RCLCPP_WARN(get_logger(), "Ignoring unknown topic id %u", static_cast<unsigned int>(frame.topic_id));
       return;
     }
-    rclcpp::SerializedMessage message(frame.payload.size());
-    auto & serialized = message.get_rcl_serialized_message();
-    if (!frame.payload.empty()) {
-      std::copy(frame.payload.begin(), frame.payload.end(), serialized.buffer);
+    std::lock_guard<std::mutex> lock(publish_mutex_);
+    if (frame.size > reusable_msg_.capacity()) {
+      reusable_msg_.reserve(frame.size);
     }
-    serialized.buffer_length = frame.payload.size();
-    publisher->second->publish(message);
+    auto & serialized = reusable_msg_.get_rcl_serialized_message();
+    if (frame.size > 0) {
+      std::memcpy(serialized.buffer, frame.data, frame.size);
+    }
+    serialized.buffer_length = frame.size;
+    publisher->second->publish(reusable_msg_);
   }
 
   pluginlib::ClassLoader<RelayInputBackend> loader_;
-  std::shared_ptr<RelayInputBackend> backend_;
   std::unordered_map<uint8_t, rclcpp::GenericPublisher::SharedPtr> publishers_;
+  std::mutex publish_mutex_;
+  rclcpp::SerializedMessage reusable_msg_;
+  std::shared_ptr<RelayInputBackend> backend_;
 };
 }  // namespace nav_bridge_relay
 

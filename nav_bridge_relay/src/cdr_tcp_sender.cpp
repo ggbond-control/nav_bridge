@@ -156,8 +156,8 @@ private:
     header.encoding = kCdrEncoding;
     header.payload_len = static_cast<uint32_t>(payload.size());
     auto bytes = encodeHeader(header);
-    return transfer(client, bytes.data(), bytes.size(), true, running_) &&
-           transfer(client, payload.data(), payload.size(), true, running_);
+    iovec buffers[] = {{bytes.data(), bytes.size()}, {payload.data(), payload.size()}};
+    return sendBuffers(client, buffers, 2, running_);
   }
 
   void serve()
