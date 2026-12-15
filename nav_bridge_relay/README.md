@@ -60,9 +60,9 @@ colcon build --packages-select nav_bridge_relay
 ./scripts/install_relay_service.sh render --role sender --workspace /home/robot/Workspace/relay_ws
 ./scripts/install_relay_service.sh render --role receiver --workspace /home/cat/Workspace/driver_ws
 
-# 非交互编译并安装启动服务
+# 非交互编译并安装启动服务（若运行用户为 cat 需先确认并追加 --force）
 ./scripts/install_relay_service.sh install --role sender --build
-./scripts/install_relay_service.sh install --role receiver --build
+./scripts/install_relay_service.sh install --role receiver --build --force
 
 # 查看状态 / 卸载
 ./scripts/install_relay_service.sh status

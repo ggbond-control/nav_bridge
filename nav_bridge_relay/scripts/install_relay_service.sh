@@ -33,6 +33,7 @@ usage() {
   --zenoh-uri <path>        receiver 模式 ZENOH_SESSION_CONFIG_URI（默认 /etc/inspection/zenoh-session.json5）
   --build                   安装前执行 colcon build --packages-select nav_bridge_relay
   --no-start                安装并 enable，但不立即 restart
+  --force                   非交互 install 时跳过 cat 用户安全确认直接安装
   -h, --help                显示帮助
 EOF
 }
@@ -304,6 +305,14 @@ interactive_wizard() {
         if [[ "${choice}" == "1" ]]; then
           role="sender"
           service_name="${DEFAULT_SENDER_SERVICE}"
+          if [[ "$(id -un)" == "cat" ]]; then
+            echo ""
+            echo "警告: 当前用户为 cat（通常为 D1M 接收端板卡，而非 NX 发送端）。"
+            if ! prompt_yes_no "确认仍要继续配置发送端服务 (${service_name})?" "n"; then
+              echo "已取消安装发送端服务。"
+              continue
+            fi
+          fi
         fi
         echo ""
         echo "--- 配置 ${role} 服务 (${service_name}) ---"
@@ -336,7 +345,12 @@ interactive_wizard() {
         echo "--- 将生成的 ${service_name} 内容预览 ---"
         render_unit "${role}" "${service_name}" "${run_user}" "${ws}" "${params}" "${ros_setup}" "${domain_id}" "${rmw_impl}" "${zenoh_uri}"
         echo "----------------------------------------"
-        if prompt_yes_no "确认安装以上服务?" "y"; then
+        local confirm_default="y"
+        if [[ "$(id -un)" == "cat" || "${run_user}" == "cat" ]]; then
+          confirm_default="n"
+          echo "提示: 当前/运行用户为 cat，请仔细核对以上服务名称与配置后再确认安装。"
+        fi
+        if prompt_yes_no "确认安装以上服务?" "${confirm_default}"; then
           do_start="0"
           if prompt_yes_no "安装后立即启动/重启服务?" "y"; then
             do_start="1"
@@ -358,14 +372,27 @@ interactive_wizard() {
         ;;
       4)
         echo ""
+        echo "请选择要卸载的服务:"
         echo "  1) 卸载发送端 (${DEFAULT_SENDER_SERVICE})"
         echo "  2) 卸载接收端 (${DEFAULT_RECEIVER_SERVICE})"
+        echo "  3) 卸载自定义服务名"
+        echo "  0) 返回"
         local u_choice
-        read -r -p "请选择 [1-2]: " u_choice
+        read -r -p "请选择 [0-3]: " u_choice
         if [[ "${u_choice}" == "1" ]]; then
-          uninstall_service_unit "${DEFAULT_SENDER_SERVICE}"
+          if prompt_yes_no "确认卸载 ${DEFAULT_SENDER_SERVICE}?" "n"; then
+            uninstall_service_unit "${DEFAULT_SENDER_SERVICE}"
+          fi
         elif [[ "${u_choice}" == "2" ]]; then
-          uninstall_service_unit "${DEFAULT_RECEIVER_SERVICE}"
+          if prompt_yes_no "确认卸载 ${DEFAULT_RECEIVER_SERVICE}?" "n"; then
+            uninstall_service_unit "${DEFAULT_RECEIVER_SERVICE}"
+          fi
+        elif [[ "${u_choice}" == "3" ]]; then
+          local custom_svc
+          read -r -p "请输入要卸载的 systemd 服务名 (如 foo.service): " custom_svc
+          if [[ -n "${custom_svc}" ]] && prompt_yes_no "确认卸载 ${custom_svc}?" "n"; then
+            uninstall_service_unit "${custom_svc}"
+          fi
         fi
         ;;
       0|"")
@@ -396,6 +423,7 @@ RMW_IMPL="rmw_zenoh_cpp"
 ZENOH_URI="/etc/inspection/zenoh-session.json5"
 DO_BUILD="0"
 DO_START="1"
+FORCE_INSTALL="0"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -410,6 +438,7 @@ while [[ $# -gt 0 ]]; do
     --zenoh-uri) ZENOH_URI="$2"; shift 2 ;;
     --build) DO_BUILD="1"; shift ;;
     --no-start) DO_START="0"; shift ;;
+    --force) FORCE_INSTALL="1"; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "未知参数: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -436,6 +465,11 @@ case "${COMMAND}" in
     if [[ "${COMMAND}" == "render" ]]; then
       render_unit "${ROLE}" "${SERVICE_NAME}" "${RUN_USER}" "${WORKSPACE}" "${PARAMS_FILE}" "${ROS_SETUP}" "${DOMAIN_ID}" "${RMW_IMPL}" "${ZENOH_URI}"
     else
+      if [[ ( "$(id -un)" == "cat" || "${RUN_USER}" == "cat" ) && "${FORCE_INSTALL}" != "1" ]]; then
+        echo "提醒: 当前/运行用户为 cat，为防止误装，非交互 install 默认不直接安装 (${SERVICE_NAME})。" >&2
+        echo "请先确认角色与参数；若确认无误，请追加 --force 后重试，或使用交互向导 (go)。" >&2
+        exit 2
+      fi
       install_service_unit "${ROLE}" "${SERVICE_NAME}" "${RUN_USER}" "${WORKSPACE}" "${PARAMS_FILE}" "${ROS_SETUP}" "${DOMAIN_ID}" "${RMW_IMPL}" "${ZENOH_URI}" "${DO_BUILD}" "${DO_START}"
     fi
     ;;
