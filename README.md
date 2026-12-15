@@ -25,6 +25,7 @@ nav_bridge/
 ├── nav_bridge_cyvet/    # 宇泛 Cyvet 插件
 ├── nav_bridge_tank/     # TANK HTTP 底盘插件
 ├── nav_bridge_r750/     # R750 串口底盘插件
+├── nav_bridge_relay/    # 跨版本 ROS 2 传感器 CDR TCP 转发桥（含发送端/接收端与安装脚本）
 └── d1_max/              # D1M-A / D1M-B 机载运维配置备份
 ```
 

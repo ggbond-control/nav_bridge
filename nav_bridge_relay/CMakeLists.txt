@@ -29,6 +29,7 @@ install(TARGETS nav_bridge_relay_cdr_tcp_input nav_bridge_relay_node cdr_tcp_sen
   RUNTIME DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY include/ DESTINATION include)
 install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
+install(PROGRAMS scripts/install_relay_service.sh DESTINATION share/${PROJECT_NAME}/scripts)
 pluginlib_export_plugin_description_file(nav_bridge_relay plugins.xml)
 ament_export_include_directories(include)
 ament_export_dependencies(rclcpp pluginlib)
